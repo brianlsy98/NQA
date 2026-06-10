@@ -1,0 +1,19 @@
+[project]
+name = "nqa"
+version = "0.1.0"
+description = "Q-learning with Adjoint Matching experiments."
+readme = "README.md"
+requires-python = ">=3.10,<3.12"
+dependencies = [
+    "ogbench",
+    "jax[cuda12]>=0.4.26,<0.4.35",
+    "flax>=0.8.4",
+    "distrax>=0.1.5",
+    "ml_collections",
+    "matplotlib",
+    "moviepy",
+    "wandb",
+]
+
+[tool.uv]
+package = false
