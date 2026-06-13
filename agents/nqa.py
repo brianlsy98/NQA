@@ -11,8 +11,6 @@ from utils.flax_utils import ModuleDict, TrainState, nonpytree_field
 from utils.networks import ActorVectorField, Value
 
 from functools import partial
-from typing import Any
-from utils.networks import MLP, TanhNormal, LogParam
 
 def sg(x): return jax.lax.stop_gradient(x)
 
@@ -31,7 +29,7 @@ class NQAAgent(flax.struct.PyTreeNode):
     
     def critic_loss(self, batch, grad_params, rng):
         batch_action_chunks = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))    # (B, action_dim * horizon_length)
-        batch_actions       = batch["actions"][..., :self.config["action_horizon_length"], :]   # (B, action_dim * action_horizon_length)
+        batch_actions       = batch["actions"][..., :self.config["action_horizon_length"], :]
         batch_actions       = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))          # (B, action_dim * action_horizon_length)
         noise_rng, rng = jax.random.split(rng, 2)
         noises  = jax.random.normal(noise_rng, batch_actions.shape)
@@ -40,7 +38,7 @@ class NQAAgent(flax.struct.PyTreeNode):
 
         ### Q        
         next_zs = self.network.select('critic_z')(batch['next_observations'][..., -1, :], next_actions)
-        next_z = next_zs.mean(axis=0) - self.config["rho"] * next_zs.std(axis=0)
+        next_z = next_zs.mean(axis=0)
         
         target_q = batch['rewards'][..., -1] + \
             (self.config['discount'] ** self.config["horizon_length"]) * batch['masks'][..., -1] * next_z
@@ -57,7 +55,7 @@ class NQAAgent(flax.struct.PyTreeNode):
         target_zs = self.network.select('target_critic')(
             batch['observations'], jnp.concatenate((batch_action_chunks, n), axis=-1)
         )
-        target_z = target_zs.mean(axis=0) - self.config["rho"] * target_zs.std(axis=0)
+        target_z = target_zs.mean(axis=0)
         critic_z_loss = self.expectile_loss(target_z - z, target_z - z, expectile=self.config["expectile"]).mean()
 
         total_loss = critic_loss + critic_z_loss
@@ -115,7 +113,7 @@ class NQAAgent(flax.struct.PyTreeNode):
         action = jnp.clip(action, -1, 1)
 
         # Compute the adjoint states
-        h = 1 / self.config["flow_steps"]
+        h = 1.0 / self.config["flow_steps"]
         ts = jnp.array([i * h * jnp.ones_like(noise[..., :1]) for i in range(self.config["flow_steps"])])
         ats = jnp.array([noise + h * (sg(action) - noise) * i for i in range(self.config["flow_steps"])])
 
@@ -123,7 +121,7 @@ class NQAAgent(flax.struct.PyTreeNode):
         value_func = lambda s, a: (self.network.select("critic_z")(s, a).mean(axis=0)).sum()
         grad_fn = jax.grad(value_func, argnums=1)
 
-        adj = -grad_fn(batch['observations'], sg(action)) * self.config["inv_temp"]
+        adj = -grad_fn(batch['observations'], sg(action))
         info = {
             "adj_max": jnp.abs(adj).max(),
             "adj_std": jnp.abs(adj).std(),
@@ -131,16 +129,14 @@ class NQAAgent(flax.struct.PyTreeNode):
         }
 
         adjs = self.adjoint_matching_reverse(batch["observations"], ats, ts, adj)
-        
-        h = 1 / self.config["flow_steps"]
         sigmas = jnp.sqrt(2 * (1 - ts + h) / (ts + h))
 
         observations = jnp.repeat(batch["observations"][None], self.config["flow_steps"], axis=0)
         vf_base = self.network.select("actor_bc_flow")(observations, ats, ts)
-        
+        action_target = noise + vf_base \
+                        - jnp.clip(sigmas**2 * adjs / 2, -self.config["tr_bound"], self.config["tr_bound"])
+
         # Compute the adjoint matching loss
-        action_target = noise + vf_base - sigmas ** 2 * adjs / 2
-        action_target = jnp.clip(action_target, -1, 1)
         adj_loss = jnp.sum(jnp.square(2 / sigmas * (action - action_target)), axis=-1)
         adj_loss = jnp.mean(jnp.sum(adj_loss, axis=0))
 
@@ -201,25 +197,15 @@ class NQAAgent(flax.struct.PyTreeNode):
         observations,
         rng,
     ):
-        batch_shape = observations.shape[: -len(self.config['ob_dims'])]
         noises = jax.random.normal(
             rng,
-            (*batch_shape, self.config["best_of_n"], self.config["action_dim"]),
+            (
+                *observations.shape[: -len(self.config['ob_dims'])],  # batch_size
+                self.config['action_dim']
+            ),
         )
-        observations = jnp.repeat(observations[..., None, :], self.config["best_of_n"], axis=-2)
         actions = self.network.select('actor_one_step')(observations, noises)
         actions = jnp.clip(actions, -1, 1)
-
-        # best-of-n sampling
-        q = self.network.select("critic_z")(observations, actions).mean(axis=0)
-        indices = jnp.argmax(q, axis=-1)
-
-        bshape = indices.shape
-        indices = indices.reshape(-1)
-        bsize = len(indices)
-        actions = jnp.reshape(
-            actions, (-1, self.config["best_of_n"], self.config["action_dim"])
-        )[jnp.arange(bsize), indices, :].reshape(bshape + (self.config["action_dim"],))
         
         return actions
 
@@ -302,24 +288,19 @@ def get_config():
             value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
             value_layer_norm=True,
             
-            ## Q-chunking hyperparameters
+            ## Noise-conditioned Q-chunking hyperparameters
             horizon_length=ml_collections.config_dict.placeholder(int), # Will be set (Q chunking length)
-            ## RL hyperparameters
-            action_horizon_length=2, # Action chunking length for actor input
+            action_horizon_length=3, # Action chunking length for actor input
             num_qs=2,       # Critic ensemble size
-            num_zs=10,      # Critic ensemble size
-            rho=0.5,        # Pessimistic backup
+            num_zs=2,       # Critic ensemble size
             expectile=0.9,  # Expectile for critic Z regression
 
             discount=0.99,  # Discount factor.
             tau=0.005,      # Target network update rate.
             flow_steps=10,  # Number of flow steps.
-
-            best_of_n=8,    # Best-of-n for computing Q-targets and sampling actions.
             
             ## Main hyperparameter(s)
-            inv_temp=0.3,   # Inverse temperature that controls the influence of Q for RQA
+            tr_bound=1.0,   # Trust Region Bound.
         )
     )
     return config
-
