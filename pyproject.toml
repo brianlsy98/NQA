@@ -1,7 +1,7 @@
 [project]
 name = "nqa"
 version = "0.1.0"
-description = "Q-learning with Adjoint Matching experiments."
+description = "Noise-conditioned Q-Adjoint Matching experiments."
 readme = "README.md"
 requires-python = ">=3.10,<3.12"
 dependencies = [
@@ -13,7 +13,17 @@ dependencies = [
     "matplotlib",
     "moviepy",
     "wandb",
+    "pyopengl-accelerate",
+    "numpy>=2.0,<2.4",
 ]
 
 [tool.uv]
 package = false
+constraint-dependencies = [
+    "nvidia-cublas-cu12<12.9",
+    "nvidia-cuda-cupti-cu12<12.9",
+    "nvidia-cuda-nvcc-cu12<12.9",
+    "nvidia-cuda-nvrtc-cu12<12.9",
+    "nvidia-cuda-runtime-cu12<12.9",
+    "nvidia-nvjitlink-cu12<12.9",
+]
