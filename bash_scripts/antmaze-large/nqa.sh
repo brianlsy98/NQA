@@ -1,6 +1,5 @@
 for seed in 0; do
-  for env_name in antmaze-large-navigate-singletask-task1-v0 \
-                  humanoidmaze-medium-navigate-singletask-task1-v0; do
+  for env_name in antmaze-large-navigate-singletask-task1-v0; do
 
     for tr_bound in 1.0 1.5; do
       for horizon_length in 5; do
