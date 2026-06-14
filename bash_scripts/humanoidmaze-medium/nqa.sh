@@ -1,9 +1,9 @@
 for seed in 0; do
   for env_name in humanoidmaze-medium-navigate-singletask-task1-v0; do
 
-    for tr_bound in 1.0 1.5; do
+    for tr_bound in 2.0 1.5 1.0 0.5; do
       for horizon_length in 5; do
-        for action_horizon_length in 1 3; do
+        for action_horizon_length in 1 2 3 4 5; do
           for expectile in 0.9; do
             echo ""
             echo "--- Running task: $env_name with NQA ---"
