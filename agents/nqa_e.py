@@ -8,16 +8,14 @@ import ml_collections
 import optax
 
 from utils.flax_utils import ModuleDict, TrainState, nonpytree_field
-from utils.networks import ActorVectorField, Value
+from utils.networks import ActorVectorField, Value, MLP, TanhNormal, LogParam
 
 from functools import partial
-from typing import Any
-from utils.networks import MLP, TanhNormal, LogParam
 
 def sg(x): return jax.lax.stop_gradient(x)
 
 class NQAEAgent(flax.struct.PyTreeNode):
-    """Noise-conditioned Q-Adjoint Matching."""
+    """Noise-conditioned Q-Adjoint Matching. (EDIT)"""
 
     rng: Any
     network: Any
@@ -30,13 +28,15 @@ class NQAEAgent(flax.struct.PyTreeNode):
         return weight * (diff**power)
     
     def critic_loss(self, batch, grad_params, rng):
-        batch_action_chunks = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
-        batch_actions       = batch["actions"][..., 0, :]
-        noise_rng, edit_rng, rng = jax.random.split(rng, 3)
+        batch_action_chunks = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))    # (B, action_dim * horizon_length)
+        batch_actions       = batch["actions"][..., :self.config["action_horizon_length"], :]
+        batch_actions       = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))          # (B, action_dim * action_horizon_length)
+        noise_rng, rng = jax.random.split(rng, 2)
         noises  = jax.random.normal(noise_rng, batch_actions.shape)
         next_actions = self.network.select('actor_one_step')(batch['next_observations'][..., -1, :], noises)
         next_actions = jnp.clip(next_actions, -1, 1)
         if self.config["edit_scale"] > 0.:  # if there is an edit policy, refine the action further
+            rng, edit_rng = jax.random.split(rng, 2)
             edit_dist = self.network.select("edit_actor")(jnp.concatenate((batch['next_observations'][..., -1, :], next_actions), axis=-1))
             next_actions = next_actions + edit_dist.sample(seed=edit_rng) * self.config["edit_scale"]
             next_actions = jnp.clip(next_actions, -1, 1)
@@ -60,7 +60,7 @@ class NQAEAgent(flax.struct.PyTreeNode):
         target_zs = self.network.select('target_critic')(
             batch['observations'], jnp.concatenate((batch_action_chunks, n), axis=-1)
         )
-        target_z = target_zs.mean(axis=0) - self.config["rho"] * target_zs.std(axis=0)
+        target_z = target_zs.mean(axis=0)
         critic_z_loss = self.expectile_loss(target_z - z, target_z - z, expectile=self.config["expectile"]).mean()
 
         total_loss = critic_loss + critic_z_loss
@@ -94,37 +94,12 @@ class NQAEAgent(flax.struct.PyTreeNode):
         return jnp.stack(list(reversed(adjoints)), axis=0)
 
 
-
-    def repulsive_kernel(self, observations, actions, e_rng):
-        e = jax.random.normal(e_rng, actions.shape)
-
-        if self.config["kernel_type"].endswith("_e"):
-            anchors = e
-            base_type = self.config["kernel_type"][:-2]
-        else:
-            anchors = sg(self.network.select("actor_one_step")(observations, e))
-            base_type = self.config["kernel_type"]
-
-        dist = jnp.linalg.norm(actions - anchors, axis=-1, ord=self.config["kernel_p"])
-
-        if base_type == "none":
-            return jnp.zeros(())
-        elif base_type == "neg_inv_norm":
-            return (-1.0 / (dist + 1e-6))
-        elif base_type == "log_norm":
-            return jnp.log(dist + 1e-6)
-        elif base_type == "rbf":
-            return jnp.exp(-dist**2)
-        else:
-            raise NotImplementedError(f"Unsupported kernel type: {self.config['kernel_type']}")
-
-
-
     def actor_loss(self, batch, grad_params, rng):
-        batch_actions = batch["actions"][..., 0, :]
+        batch_actions = batch["actions"][..., :self.config["action_horizon_length"], :]
+        batch_actions = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))  # (B, action_dim * action_horizon_length)
     
         batch_size, action_dim = batch_actions.shape
-        rng, x_rng, t_rng, e_rng, noise_rng, edit_rng = jax.random.split(rng, 6)
+        rng, x_rng, t_rng, noise_rng = jax.random.split(rng, 4)
 
         ########## BC flow-matching loss.
         x_0 = jax.random.normal(x_rng, (batch_size, action_dim))
@@ -136,7 +111,6 @@ class NQAEAgent(flax.struct.PyTreeNode):
         pred = self.network.select('actor_bc_flow')(batch['observations'], x_t, t, params=grad_params)
         bc_flow_loss = jnp.mean(jnp.square(pred - vel).mean(axis=-1) * batch["valid"][..., -1])
         
-        
         ########## Adjoint-matching
         # Action Sampling
         noise = jax.random.normal(noise_rng, (batch_size, action_dim))
@@ -144,44 +118,33 @@ class NQAEAgent(flax.struct.PyTreeNode):
         action = jnp.clip(action, -1, 1)
 
         # Compute the adjoint states
-        h = 1 / self.config["flow_steps"]
-        ts = jnp.array([i * h * jnp.ones_like(noise[..., 0:1]) for i in range(self.config["flow_steps"])])
+        h = 1.0 / self.config["flow_steps"]
+        ts = jnp.array([i * h * jnp.ones_like(noise[..., :1]) for i in range(self.config["flow_steps"])])
         ats = jnp.array([noise + h * (sg(action) - noise) * i for i in range(self.config["flow_steps"])])
 
         # Compute the critic's action gradient as the adjoint state initialization
-        value_func = lambda s, a: (
-            self.network.select("critic_z")(s, a).mean(axis=0) \
-            + self.repulsive_kernel(s, a, e_rng)
-        ).sum()
+        value_func = lambda s, a: (self.network.select("critic_z")(s, a).mean(axis=0)).sum()
         grad_fn = jax.grad(value_func, argnums=1)
 
-        adj = -grad_fn(batch['observations'], sg(action)) * self.config["inv_temp"]
-        info = {
-            "adj_max": jnp.abs(adj).max(),
-            "adj_std": jnp.abs(adj).std(),
-            "adj_mean": jnp.abs(adj).mean(),
-        }
+        adj = -grad_fn(batch['observations'], sg(action))
+        info = { "adj_max": jnp.abs(adj).max(), "adj_std": jnp.abs(adj).std(), "adj_mean": jnp.abs(adj).mean(), }
 
         adjs = self.adjoint_matching_reverse(batch["observations"], ats, ts, adj)
-        
-        h = 1 / self.config["flow_steps"]
         sigmas = jnp.sqrt(2 * (1 - ts + h) / (ts + h))
 
         observations = jnp.repeat(batch["observations"][None], self.config["flow_steps"], axis=0)
         vf_base = self.network.select("actor_bc_flow")(observations, ats, ts)
-        
+        action_target = noise + vf_base \
+                        - jnp.clip(sigmas**2 * adjs / 2, -self.config["tr_bound"], self.config["tr_bound"])
+
         # Compute the adjoint matching loss
-        action_target = noise + vf_base - sigmas ** 2 * adjs / 2
-        action_target = jnp.clip(action_target, -1, 1)
         adj_loss = jnp.sum(jnp.square(2 / sigmas * (action - action_target)), axis=-1)
         adj_loss = jnp.mean(jnp.sum(adj_loss, axis=0))
 
-
         actor_loss = bc_flow_loss + adj_loss
 
-
         if self.config["edit_scale"] > 0.:
-            edit_base_rng, edit_rng = jax.random.split(edit_rng, 2)
+            rng, edit_base_rng, edit_rng = jax.random.split(rng, 3)
             flow_actions = self.network.select("actor_one_step")(
                 batch["observations"], jax.random.normal(edit_base_rng, (batch_size, action_dim)),
             )
@@ -196,9 +159,9 @@ class NQAEAgent(flax.struct.PyTreeNode):
             
             # Edit policy loss.
             edited_actions = jnp.clip(edited_actions, -1, 1)
-            qs = self.network.select(f'critic_z')(batch['observations'], actions=edited_actions)
-            q = jnp.mean(qs, axis=0)
-            edit_q_loss = -q.mean()
+            zs = self.network.select(f'critic_z')(batch['observations'], actions=edited_actions)
+            z = jnp.mean(zs, axis=0)
+            edit_z_loss = -z.mean()
 
             edit_entropy_loss = (edit_log_probs * self.network.select('edit_alpha')()).mean()
 
@@ -206,9 +169,9 @@ class NQAEAgent(flax.struct.PyTreeNode):
             entropy = -jax.lax.stop_gradient(edit_log_probs).mean()
             edit_alpha_loss = (alpha * (entropy - self.config['edit_target_entropy'])).mean()
 
-            actor_loss += edit_q_loss + edit_entropy_loss + edit_alpha_loss
+            actor_loss += edit_z_loss + edit_entropy_loss + edit_alpha_loss
 
-            info["edit_q_loss"] = edit_q_loss
+            info["edit_z_loss"] = edit_z_loss
             info["edit_entropy_loss"] = edit_entropy_loss
             info["edit_alpha_loss"] = edit_alpha_loss
             info["edit_entropy"] = entropy
@@ -269,20 +232,17 @@ class NQAEAgent(flax.struct.PyTreeNode):
         observations,
         rng,
     ):
-        rng, edit_rng = jax.random.split(rng)
-        
-        action_dim = self.config['action_dim']
         noises = jax.random.normal(
             rng,
             (
                 *observations.shape[: -len(self.config['ob_dims'])],  # batch_size
-                action_dim
+                self.config['action_dim']
             ),
         )
-
         actions = self.network.select('actor_one_step')(observations, noises)
         actions = jnp.clip(actions, -1, 1)
         if self.config["edit_scale"] > 0.:  # if there is an edit policy, refine the action further
+            rng, edit_rng = jax.random.split(rng, 2)
             edit_dist = self.network.select("edit_actor")(jnp.concatenate((observations, actions), axis=-1))
             actions = actions + edit_dist.sample(seed=edit_rng) * self.config["edit_scale"]
             actions = jnp.clip(actions, -1, 1)
@@ -303,9 +263,10 @@ class NQAEAgent(flax.struct.PyTreeNode):
 
         ex_times = ex_actions[..., :1]
         ob_dims = ex_observations.shape
-        action_dim = ex_actions.shape[-1]
         action_chunks = jnp.concatenate([ex_actions] * config["horizon_length"], axis=-1)
-        
+        actions = jnp.concatenate([ex_actions] * config["action_horizon_length"], axis=-1)
+        action_dim = actions.shape[-1]
+
         if config['edit_target_entropy'] is None:
             config['edit_target_entropy'] = -config['edit_target_entropy_multiplier'] * action_dim
 
@@ -331,23 +292,23 @@ class NQAEAgent(flax.struct.PyTreeNode):
         )
         
         network_info = dict(
-            critic=(critic_def, (ex_observations, jnp.concatenate((action_chunks, ex_actions), axis=-1))),
-            target_critic=(copy.deepcopy(critic_def), (ex_observations, jnp.concatenate((action_chunks, ex_actions), axis=-1))),
-            critic_z=(critic_z_def, (ex_observations, ex_actions)),
-            actor_bc_flow=(copy.deepcopy(actor_bc_flow_def), (ex_observations, ex_actions, ex_times)),
-            actor_one_step=(copy.deepcopy(actor_one_step_def), (ex_observations, ex_actions, None)),
+            critic=(critic_def, (ex_observations, jnp.concatenate((action_chunks, actions), axis=-1))),
+            target_critic=(copy.deepcopy(critic_def), (ex_observations, jnp.concatenate((action_chunks, actions), axis=-1))),
+            critic_z=(critic_z_def, (ex_observations, actions)),
+            actor_bc_flow=(actor_bc_flow_def, (ex_observations, actions, ex_times)),
+            actor_one_step=(actor_one_step_def, (ex_observations, actions, None)),
         )
-
+        
         if config["edit_scale"] > 0.:
             edit_actor_base_cls = partial(MLP, hidden_dims=config["actor_hidden_dims"], activate_final=True)
             edit_actor_def = TanhNormal(edit_actor_base_cls, action_dim)
             alpha_def = LogParam()
 
             network_info.update(dict(
-                edit_actor=(edit_actor_def, jnp.concatenate((ex_observations, ex_actions), axis=-1)),
+                edit_actor=(edit_actor_def, jnp.concatenate((ex_observations, actions), axis=-1)),
                 edit_alpha=(alpha_def, ()),
             ))
-        
+
         networks = {k: v[0] for k, v in network_info.items()}
         network_args = {k: v[1] for k, v in network_info.items()}
 
@@ -380,13 +341,11 @@ def get_config():
             value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
             value_layer_norm=True,
             
-            ## Q-chunking hyperparameters
-            horizon_length=ml_collections.config_dict.placeholder(int), # Will be set
-            
-            ## RL hyperparameters
-            num_qs=10,      # Critic ensemble size
+            ## Noise-conditioned Q-chunking hyperparameters
+            horizon_length=ml_collections.config_dict.placeholder(int), # Will be set (Q chunking length)
+            action_horizon_length=1, # Action chunking length for actor input
+            num_qs=2,       # Critic ensemble size
             num_zs=2,       # Critic ensemble size
-            rho=0.5,        # Pessimistic backup
             expectile=0.9,  # Expectile for critic Z regression
 
             discount=0.99,  # Discount factor.
@@ -394,10 +353,8 @@ def get_config():
             flow_steps=10,  # Number of flow steps.
             
             ## Main hyperparameter(s)
-            inv_temp=0.3,   # Inverse temperature that controls the influence of Q for RQA
+            tr_bound=1.0,   # Trust Region Bound.
             edit_scale=0.,  # If > 0 train an edit policy that refines the output of the RQA flow policy to maximize Q
-            kernel_type="none",  # Type of repulsive kernel (none, neg_inv_norm, log_norm, neg_inv_norm_e, log_norm_e)
-            kernel_p=2,     # p for the L-p norm used in the repulsive
 
             ## Other variants/hyperparamter(s)
             edit_target_entropy=ml_collections.config_dict.placeholder(float),  # Target entropy for edit policy (None for automatic tuning).
@@ -405,4 +362,3 @@ def get_config():
         )
     )
     return config
-

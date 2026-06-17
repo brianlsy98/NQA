@@ -8,7 +8,7 @@ import ml_collections
 import optax
 
 from utils.flax_utils import ModuleDict, TrainState, nonpytree_field
-from utils.networks import ActorVectorField, Value
+from utils.networks import ActorVectorField, Value, MLP, TanhNormal, LogParam
 
 from functools import partial
 
@@ -89,6 +89,11 @@ class NQAAgent(flax.struct.PyTreeNode):
         return jnp.stack(list(reversed(adjoints)), axis=0)
 
 
+    def to_online(self):
+        """Convert the agent to online setting."""
+        return self.replace(config=self.config.copy({"online": True}))
+
+
     def actor_loss(self, batch, grad_params, rng):
         batch_actions = batch["actions"][..., :self.config["action_horizon_length"], :]
         batch_actions = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))  # (B, action_dim * action_horizon_length)
@@ -98,7 +103,8 @@ class NQAAgent(flax.struct.PyTreeNode):
 
         ########## BC flow-matching loss.
         x_0 = jax.random.normal(x_rng, (batch_size, action_dim))
-        x_1 = batch_actions
+        if   self.config["online"] == False: x_1 = batch_actions
+        elif self.config["online"] == True : x_1 = batch_actions + jax.random.normal(x_rng, batch_actions.shape) * self.config["bc_flow_noise_scale"]
         t   = jax.random.uniform(t_rng, (batch_size, 1))
         x_t = (1 - t) * x_0 + t * x_1
         vel = x_1 - x_0
@@ -122,11 +128,7 @@ class NQAAgent(flax.struct.PyTreeNode):
         grad_fn = jax.grad(value_func, argnums=1)
 
         adj = -grad_fn(batch['observations'], sg(action))
-        info = {
-            "adj_max": jnp.abs(adj).max(),
-            "adj_std": jnp.abs(adj).std(),
-            "adj_mean": jnp.abs(adj).mean(),
-        }
+        info = { "adj_max": jnp.abs(adj).max(), "adj_std": jnp.abs(adj).std(), "adj_mean": jnp.abs(adj).mean(), }
 
         adjs = self.adjoint_matching_reverse(batch["observations"], ats, ts, adj)
         sigmas = jnp.sqrt(2 * (1 - ts + h) / (ts + h))
@@ -252,10 +254,10 @@ class NQAAgent(flax.struct.PyTreeNode):
             critic=(critic_def, (ex_observations, jnp.concatenate((action_chunks, actions), axis=-1))),
             target_critic=(copy.deepcopy(critic_def), (ex_observations, jnp.concatenate((action_chunks, actions), axis=-1))),
             critic_z=(critic_z_def, (ex_observations, actions)),
-            actor_bc_flow=(copy.deepcopy(actor_bc_flow_def), (ex_observations, actions, ex_times)),
-            actor_one_step=(copy.deepcopy(actor_one_step_def), (ex_observations, actions, None)),
+            actor_bc_flow=(actor_bc_flow_def, (ex_observations, actions, ex_times)),
+            actor_one_step=(actor_one_step_def, (ex_observations, actions, None)),
         )
-        
+
         networks = {k: v[0] for k, v in network_info.items()}
         network_args = {k: v[1] for k, v in network_info.items()}
 
@@ -290,17 +292,20 @@ def get_config():
             
             ## Noise-conditioned Q-chunking hyperparameters
             horizon_length=ml_collections.config_dict.placeholder(int), # Will be set (Q chunking length)
-            action_horizon_length=3, # Action chunking length for actor input
-            num_qs=2,       # Critic ensemble size
-            num_zs=2,       # Critic ensemble size
-            expectile=0.9,  # Expectile for critic Z regression
+            action_horizon_length=1,    # Action chunking length for actor input
+            num_qs=2,                   # Critic ensemble size
+            num_zs=2,                   # Critic ensemble size
+            expectile=0.9,              # Expectile for critic Z regression
 
-            discount=0.99,  # Discount factor.
-            tau=0.005,      # Target network update rate.
-            flow_steps=10,  # Number of flow steps.
-            
+            discount=0.99,              # Discount factor.
+            tau=0.005,                  # Target network update rate.
+            flow_steps=10,              # Number of flow steps.
+
+            online=False,               # False -> True, when switching to online setting (for online BC flow matching)
+
             ## Main hyperparameter(s)
-            tr_bound=1.0,   # Trust Region Bound.
+            tr_bound=1.5,               # Trust Region Bound.
+            bc_flow_noise_scale=0.5,    # Noise scale for Online BC flow matching
         )
     )
     return config
