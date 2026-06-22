@@ -353,7 +353,7 @@ def get_config():
             flow_steps=10,  # Number of flow steps.
             
             ## Main hyperparameter(s)
-            tr_bound=1.0,   # Trust Region Bound.
+            tr_bound=1.5,   # Trust Region Bound.
             edit_scale=0.,  # If > 0 train an edit policy that refines the output of the RQA flow policy to maximize Q
 
             ## Other variants/hyperparamter(s)

@@ -340,7 +340,7 @@ def get_config():
             flow_steps=10,  # Number of flow steps.
             
             ## Main hyperparameter(s)
-            tr_bound=1.0,   # Trust Region Bound.
+            tr_bound=1.5,   # Trust Region Bound.
             alpha=100,      # Alpha for Behavior Regularization.
             br_type='fql',  # (fql or fan)
         )
