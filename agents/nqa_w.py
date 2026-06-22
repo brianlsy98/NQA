@@ -78,9 +78,10 @@ class NQAWAgent(flax.struct.PyTreeNode):
         adjoints = []
 
         for i in reversed(range(self.config["flow_steps"])):
+            t_next = ts[i] + h
 
             def base_drift(at):
-                return self.network.select("actor_bc_flow")(obs, at, ts[i])
+                return 2.0 * self.network.select("actor_bc_flow")(obs, at, t_next) - at / t_next
 
             adjoint = adjoint + h * jax.vjp(base_drift, xs[i])[1](adjoint)[0]
             adjoints.append(adjoint)
@@ -124,14 +125,15 @@ class NQAWAgent(flax.struct.PyTreeNode):
         value_func = lambda s, a: (self.network.select("critic_z")(s, a).mean(axis=0)).sum()
         grad_fn = jax.grad(value_func, argnums=1)
 
-        adj = -grad_fn(batch['observations'], sg(action))
+        adj = -grad_fn(batch['observations'], sg(action)) * self.config["inv_temp"]
         info = { "adj_max": jnp.abs(adj).max(), "adj_std": jnp.abs(adj).std(), "adj_mean": jnp.abs(adj).mean(), }
 
         adjs = self.adjoint_backwards(batch["observations"], ats, ts, adj)
-        
+        sigmas = jnp.sqrt(2 * (1 - ts + h) / (ts + h))
+
         observations = jnp.repeat(batch["observations"][None], self.config["flow_steps"], axis=0)
         vf_base = self.network.select("actor_bc_flow")(observations, ats, ts)
-        v_target = vf_base - jnp.clip(adjs, -self.config["tr_bound"], self.config["tr_bound"])
+        v_target = vf_base - sigmas**2 * adjs / 2
 
         # Compute the adjoint matching loss
         adj_loss = jnp.sum(jnp.square((action - noise) - v_target), axis=-1)
@@ -278,8 +280,8 @@ def get_config():
             action_dim=ml_collections.config_dict.placeholder(int), # Action dimension (will be set automatically).
             
             ## Common hyperparamters
-            lr=3e-4,  # Learning rate.
-            batch_size=256,  # Batch size.
+            lr=3e-4,            # Learning rate.
+            batch_size=256,     # Batch size.
             actor_hidden_dims=(512, 512, 512, 512),  # Actor network hidden dimensions.
             actor_layer_norm=False,
             value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
@@ -299,7 +301,7 @@ def get_config():
             
             ## Main hyperparameters
             action_horizon_length=1,  # Action chunking length for actor input
-            tr_bound=1.5,             # Trust Region Bound.
+            inv_temp=0.3,             # Trust Region Bound.
         )
     )
     return config

@@ -5,6 +5,7 @@ from agents.nqa import NQAAgent
 from agents.nqa_e import NQAEAgent
 from agents.nqa_f import NQAFAgent
 from agents.nqa_w import NQAWAgent
+from agents.nqw_a import NQWAAgent
 from agents.nqw import NQWAgent
 
 agents = dict(
@@ -13,5 +14,6 @@ agents = dict(
     nqa_e=NQAEAgent,
     nqa_f=NQAFAgent,
     nqa_w=NQAWAgent,
+    nqw_a=NQWAAgent,
     nqw=NQWAgent,
 )
