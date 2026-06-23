@@ -280,8 +280,6 @@ def main(_):
     action_dim = example_batch["actions"].shape[-1]
 
     # Online RL
-    agent = agent.to_online()
-
     update_info = {}
     action_queue = [] # for action chunking
     ob, _ = env.reset()
