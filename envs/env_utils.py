@@ -1,13 +1,57 @@
 import collections
 import re
 import time
+import warnings
 
 import gymnasium
+import mujoco
 import numpy as np
 import ogbench
 from gymnasium.spaces import Box
 
 from utils.datasets import Dataset
+
+
+class SafeStepWrapper(gymnasium.Wrapper):
+    """Guard against rare MuJoCo physics faults during ``step``.
+
+    MuJoCo 3.x's analytic box-box collider can, in degenerate flush face-to-face
+    configurations, emit a 9th contact for a geom pair whose buffer is capped at 8,
+    which aborts the process with ``mujoco.FatalError`` ("collision function returned
+    9 contacts ... expected at most 8 from mj_maxContact"). This shows up on
+    cube-triple-play-singletask-task3 where two cubes stack flush.
+
+    Rather than crash mid-evaluation, we end the episode cleanly (terminated) using
+    the last good observation/info; the next ``reset`` reinitialises the simulation
+    and recovers fully. Only the rare faulting episode is affected; physics on all
+    other steps is untouched.
+    """
+
+    def __init__(self, env):
+        super().__init__(env)
+        self._last_obs = None
+        self._last_info = None
+
+    def reset(self, *args, **kwargs):
+        obs, info = self.env.reset(*args, **kwargs)
+        self._last_obs = obs
+        self._last_info = info
+        return obs, info
+
+    def step(self, action):
+        try:
+            obs, reward, terminated, truncated, info = self.env.step(action)
+            self._last_obs = obs
+            self._last_info = info
+            return obs, reward, terminated, truncated, info
+        except mujoco.FatalError as e:
+            warnings.warn(
+                f'MuJoCo FatalError during step, ending episode early: {e}',
+                RuntimeWarning,
+            )
+            info = {k: v for k, v in (self._last_info or {}).items() if v is not None}
+            info['mujoco_fatal_error'] = True
+            return self._last_obs, 0.0, True, True, info
 
 
 class EpisodeMonitor(gymnasium.Wrapper):
@@ -105,6 +149,8 @@ def make_env_and_datasets(env_name, frame_stack=None, action_clip_eps=1e-5):
         # OGBench.
         env, train_dataset, val_dataset = ogbench.make_env_and_datasets(env_name)
         eval_env = ogbench.make_env_and_datasets(env_name, env_only=True)
+        env = SafeStepWrapper(env)
+        eval_env = SafeStepWrapper(eval_env)
         env = EpisodeMonitor(env, filter_regexes=['.*privileged.*', '.*proprio.*'])
         eval_env = EpisodeMonitor(eval_env, filter_regexes=['.*privileged.*', '.*proprio.*'])
         train_dataset = Dataset.create(**train_dataset)

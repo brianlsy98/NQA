@@ -1,22 +1,22 @@
 for seed in 0; do
   for env_name in antsoccer-arena-navigate-singletask-task4-v0; do
-                  
+
     for horizon_length in 5; do
-      for action_horizon_length in 1 3; do
-        for tr_bound in 1.5; do
-          for edit_scale in 0.1; do
+      for action_horizon_length in 1; do
+        for inv_temp in 3.0; do
+          for tr_bound in 1 2 5; do
             for expectile in 0.9; do
               echo ""
-              echo "--- Running task: $env_name with NQA ---"
+              echo "--- Running task: $env_name with PNQA ---"
               python main.py \
-                --run_group=nqa-navigate \
+                --run_group=pnqa \
                 --tags=sweep \
                 --seed=${seed} \
                 --env_name=${env_name} \
-                --agent=agents/nqa.py \
+                --agent=agents/pnqa.py \
                 --agent.action_horizon_length=${action_horizon_length} \
+                --agent.inv_temp=${inv_temp} \
                 --agent.tr_bound=${tr_bound} \
-                --agent.edit_scale=${edit_scale} \
                 --agent.expectile=${expectile} \
                 --agent.discount=0.995 \
                 --horizon_length=${horizon_length} \
