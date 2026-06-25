@@ -1,6 +1,6 @@
-
-for seed in 0; do
-  for env_name in antmaze-giant-navigate-singletask-task2-v0 \
+for seed in 1 2 3 4; do
+  for env_name in antmaze-giant-navigate-singletask-task1-v0 \
+                  antmaze-giant-navigate-singletask-task2-v0 \
                   antmaze-giant-navigate-singletask-task3-v0 \
                   antmaze-giant-navigate-singletask-task4-v0 \
                   antmaze-giant-navigate-singletask-task5-v0; do
