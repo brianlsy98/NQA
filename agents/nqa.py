@@ -15,7 +15,7 @@ from functools import partial
 def sg(x): return jax.lax.stop_gradient(x)
 
 class NQAAgent(flax.struct.PyTreeNode):
-    """Noise-conditioned Q-Adjoint Matching."""
+    """Noise-conditioned Q-Adjoint Anchoring."""
 
     rng: Any
     network: Any
@@ -89,10 +89,6 @@ class NQAAgent(flax.struct.PyTreeNode):
         return jnp.stack(list(reversed(adjoints)), axis=0)
 
 
-    def to_online(self):
-        return self.replace(config=self.config.copy({"online": True}))
-
-
     def actor_loss(self, batch, grad_params, rng):
         batch_actions = batch["actions"][..., :self.config["action_horizon_length"], :]
         batch_actions = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))  # (B, action_dim * action_horizon_length)
@@ -125,15 +121,19 @@ class NQAAgent(flax.struct.PyTreeNode):
         value_func = lambda s, a: (self.network.select("critic_z")(s, a).mean(axis=0)).sum()
         grad_fn = jax.grad(value_func, argnums=1)
 
-        adj = -grad_fn(batch['observations'], sg(action))
+        adj = -grad_fn(batch['observations'], sg(action)) * self.config["inv_temp"]
         info = { "adj_max": jnp.abs(adj).max(), "adj_std": jnp.abs(adj).std(), "adj_mean": jnp.abs(adj).mean(), }
 
         adjs = self.adjoint_backwards(batch["observations"], ats, ts, adj)
         sigmas = jnp.sqrt(2 * (1 - ts + h) / (ts + h))
 
         observations = jnp.repeat(batch["observations"][None], self.config["flow_steps"], axis=0)
-        vf_base = self.network.select("actor_bc_flow")(observations, ats, ts)
-        v_target = vf_base - jnp.clip(sigmas**2 * adjs / 2, -self.config["tr_bound"], self.config["tr_bound"])
+
+        v_target = self.network.select("actor_bc_flow")(observations, ats, ts)
+        if self.config["tr_bound"] == -1:
+            v_target -= sigmas**2 * adjs / 2
+        else:
+            v_target -= jnp.clip(sigmas**2 * adjs / 2, -self.config["tr_bound"], self.config["tr_bound"])
 
         # Compute the adjoint matching loss
         adj_loss = jnp.sum(jnp.square((action - noise) - v_target), axis=-1)
@@ -280,28 +280,28 @@ def get_config():
             action_dim=ml_collections.config_dict.placeholder(int), # Action dimension (will be set automatically).
             
             ## Common hyperparamters
-            lr=3e-4,            # Learning rate.
-            batch_size=256,     # Batch size.
+            lr=3e-4,                  # Learning rate.
+            batch_size=256,           # Batch size.
             actor_hidden_dims=(512, 512, 512, 512),  # Actor network hidden dimensions.
             actor_layer_norm=False,
             value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
             value_layer_norm=True,
+            discount=0.99,            # Discount factor.
+            tau=0.005,                # Target network update rate.
             
             ## Noise-conditioned Q-chunking hyperparameters
             horizon_length=ml_collections.config_dict.placeholder(int), # Will be set (Q chunking length)
-            num_qs=2,           # Critic ensemble size
-            num_zs=2,           # Critic ensemble size
-            expectile=0.9,      # Expectile for critic Z regression
+            num_qs=2,                 # Critic ensemble size
+            num_zs=2,                 # Critic ensemble size
+            expectile=0.9,            # Expectile for critic Z regression
 
-            discount=0.99,      # Discount factor.
-            tau=0.005,          # Target network update rate.
-            flow_steps=10,      # Number of flow steps.
-
-            online=False,       # False -> True, when online (main.py)
+            ## Proximal Adjoint Matching hyperparameters
+            flow_steps=10,            # Number of flow steps.
+            tr_bound=2.0,             # Trust Region Bound. (No clipping if -1)
             
             ## Main hyperparameters
             action_horizon_length=1,  # Action chunking length for actor input
-            tr_bound=1.5,             # Trust Region Bound.
+            inv_temp=0.3,             # Inverse temperature for adjoints.
         )
     )
     return config
