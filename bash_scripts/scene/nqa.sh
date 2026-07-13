@@ -1,4 +1,4 @@
-for seed in 1 2; do
+for seed in 3 4; do
   for env_name in scene-play-singletask-task1-v0 \
                   scene-play-singletask-task2-v0 \
                   scene-play-singletask-task3-v0 \
