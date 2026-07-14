@@ -1,4 +1,4 @@
-for seed in 0 1; do
+for seed in 5 6; do
   for env_name in humanoidmaze-large-navigate-singletask-task1-v0 \
                   humanoidmaze-large-navigate-singletask-task2-v0 \
                   humanoidmaze-large-navigate-singletask-task3-v0 \
@@ -7,7 +7,7 @@ for seed in 0 1; do
 
     for horizon_length in 5; do
       for action_horizon_length in 1; do
-        for inv_temp in 3.0; do
+        for inv_temp in 1.0; do
           for tr_bound in 3; do
             for expectile in 0.9; do
               echo ""

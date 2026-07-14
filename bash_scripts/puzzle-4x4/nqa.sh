@@ -1,4 +1,4 @@
-for seed in 3; do
+for seed in 2; do
   for env_name in puzzle-4x4-play-singletask-task1-v0 \
                   puzzle-4x4-play-singletask-task2-v0 \
                   puzzle-4x4-play-singletask-task3-v0 \
