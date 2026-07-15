@@ -6,7 +6,7 @@ for seed in 2; do
                   puzzle-4x4-play-singletask-task5-v0; do
 
     for horizon_length in 5; do
-      for action_horizon_length in 3; do
+      for action_horizon_length in 5; do
         for inv_temp in 0.1; do
           for tr_bound in 1.0; do
             for expectile in 0.9; do
