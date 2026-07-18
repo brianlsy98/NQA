@@ -1,4 +1,4 @@
-for seed in 4 5; do
+for seed in 6 7; do
   for env_name in cube-double-play-singletask-task1-v0 \
                   cube-double-play-singletask-task2-v0 \
                   cube-double-play-singletask-task3-v0 \
