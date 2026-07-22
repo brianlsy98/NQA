@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Adjoint Matching — From Flow Matching to Reward Fine-tuning, Explained</title>
+
+<script>
+  MathJax = {
+    tex: {
+      inlineMath: [['\\(', '\\)']],
+      displayMath: [['$$', '$$'], ['\\[', '\\]']],
+      tags: 'ams'
+    },
+    svg: { fontCache: 'global' }
+  };
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" id="MathJax-script" async></script>
+
+<style>
+  :root {
+    --bg: #fbfbfd;
+    --panel: #ffffff;
+    --ink: #1c2230;
+    --muted: #5b6474;
+    --line: #e5e8ef;
+    --accent: #3b5bdb;
+    --accent-soft: #eef2ff;
+    --code-bg: #0f1524;
+    --code-ink: #e6e9f2;
+    --green: #0b7a55;
+    --green-soft: #e7f6ef;
+    --amber: #9a6a00;
+    --amber-soft: #fdf3df;
+    --maxw: 860px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.65;
+    font-size: 17px;
+  }
+  .layout { display: flex; gap: 0; align-items: flex-start; }
+
+  /* Sidebar TOC */
+  nav.toc {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    min-width: 268px;
+    max-width: 268px;
+    padding: 32px 22px;
+    border-right: 1px solid var(--line);
+    background: var(--panel);
+    overflow-y: auto;
+    font-size: 14px;
+  }
+  nav.toc h2 {
+    font-size: 12px;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 14px;
+  }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: sec; }
+  nav.toc > ol > li { counter-increment: sec; margin: 4px 0; }
+  nav.toc > ol > li > a::before {
+    content: counter(sec);
+    display: inline-grid;
+    place-items: center;
+    width: 22px; height: 22px;
+    margin-right: 9px;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 12px;
+  }
+  nav.toc a {
+    display: flex; align-items: center;
+    color: var(--ink);
+    text-decoration: none;
+    padding: 5px 8px;
+    border-radius: 8px;
+    transition: background .15s, color .15s;
+  }
+  nav.toc a:hover { background: var(--accent-soft); color: var(--accent); }
+
+  main {
+    flex: 1;
+    max-width: var(--maxw);
+    margin: 0 auto;
+    padding: 56px 40px 120px;
+    overflow-x: hidden;
+  }
+
+  header.hero {
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 30px;
+    margin-bottom: 20px;
+  }
+  header.hero .eyebrow {
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+  }
+  header.hero h1 {
+    font-size: 34px;
+    line-height: 1.2;
+    margin: 10px 0 6px;
+    letter-spacing: -0.01em;
+  }
+  header.hero p.sub { color: var(--muted); font-size: 18px; margin: 0; }
+  .pill-row { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill {
+    font-size: 12.5px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+
+  section { padding-top: 46px; }
+  section > h2 {
+    font-size: 26px;
+    letter-spacing: -0.01em;
+    margin: 0 0 4px;
+    padding-bottom: 10px;
+    border-bottom: 2px solid var(--line);
+  }
+  section .kicker {
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    margin-bottom: 2px;
+  }
+  h3 { font-size: 19px; margin: 30px 0 6px; }
+  h4 { font-size: 16px; margin: 22px 0 4px; color: var(--ink); }
+  p { margin: 12px 0; }
+  a { color: var(--accent); }
+
+  .lead { font-size: 18px; color: var(--muted); }
+
+  /* Callout boxes */
+  .box {
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--accent);
+    background: var(--panel);
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin: 20px 0;
+  }
+  .box .box-title {
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 4px;
+  }
+  .box.intuition { border-left-color: var(--green); background: var(--green-soft); }
+  .box.intuition .box-title { color: var(--green); }
+  .box.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+  .box.warn .box-title { color: var(--amber); }
+
+  /* Algorithm / worked-example panels */
+  .panel {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+    margin: 20px 0;
+  }
+  .panel .p-head {
+    background: #f2f4f9;
+    padding: 8px 14px;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line);
+  }
+  .panel .p-body { padding: 4px 18px 8px; }
+
+  pre {
+    margin: 0;
+    background: var(--code-bg);
+    color: var(--code-ink);
+    padding: 16px 18px;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13.5px;
+    line-height: 1.6;
+  }
+  pre.standalone { border-radius: 10px; margin: 20px 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  p code, li code, td code {
+    background: #eef1f7;
+    color: #263047;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 14px;
+  }
+  .tok-c { color: #7f8db3; font-style: italic; }
+  .tok-k { color: #ff9d6b; }
+  .tok-s { color: #8fd18a; }
+  .tok-n { color: #f5d67b; }
+
+  table { border-collapse: collapse; width: 100%; margin: 18px 0; font-size: 15px; }
+  th, td { border: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; }
+  th { background: #f2f4f9; font-size: 13px; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); }
+  td code { font-size: 13px; }
+
+  .eqwrap { overflow-x: auto; }
+
+  .steps { counter-reset: step; list-style: none; padding: 0; margin: 18px 0; }
+  .steps > li {
+    counter-increment: step;
+    position: relative;
+    padding: 4px 0 16px 44px;
+    border-left: 2px solid var(--line);
+    margin-left: 14px;
+  }
+  .steps > li:last-child { border-left-color: transparent; }
+  .steps > li::before {
+    content: counter(step);
+    position: absolute;
+    left: -15px; top: 0;
+    width: 28px; height: 28px;
+    background: var(--accent);
+    color: #fff;
+    border-radius: 50%;
+    display: grid; place-items: center;
+    font-size: 13px; font-weight: 700;
+  }
+
+  hr { border: none; border-top: 1px solid var(--line); margin: 40px 0; }
+  .footnote { color: var(--muted); font-size: 14px; }
+
+  figure.fig { margin: 26px 0; border: 1px solid var(--line); background: #fff; border-radius: 12px; padding: 18px 18px 6px; }
+  figure.fig svg { display: block; width: 100%; height: auto; }
+  figure.fig figcaption { color: var(--muted); font-size: 14px; line-height: 1.5; margin-top: 10px; padding: 10px 4px 4px; border-top: 1px solid var(--line); }
+  figure.fig figcaption strong { color: var(--ink); }
+
+  @media (max-width: 1040px) {
+    nav.toc { display: none; }
+    main { padding: 40px 22px 80px; }
+    header.hero h1 { font-size: 27px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+<nav class="toc">
+  <h2>Contents</h2>
+  <ol>
+    <li><a href="#s1">Flow matching &amp; diffusion</a></li>
+    <li><a href="#s2">ODE ⇄ SDE (Fokker–Planck)</a></li>
+    <li><a href="#s3">Stochastic optimal control</a></li>
+    <li><a href="#s4">Adjoint matching</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<header class="hero">
+  <div class="eyebrow">A gentle walkthrough</div>
+  <h1>Adjoint Matching</h1>
+  <p class="sub">How to fine-tune a flow / diffusion model toward a reward — built up from four ideas, with intuition first and math second.</p>
+  <div class="pill-row">
+    <span class="pill">Flow matching</span>
+    <span class="pill">Diffusion</span>
+    <span class="pill">Fokker–Planck</span>
+    <span class="pill">Stochastic optimal control</span>
+    <span class="pill">Adjoint matching</span>
+  </div>
+</header>
+
+<p class="lead">
+  Suppose you have trained a generative model that turns noise into realistic samples, and now you want
+  to nudge it so its samples score higher under some reward \(r\) — without wrecking the realism it
+  already learned. <strong>Adjoint matching</strong> is a clean way to do this. This page builds it from
+  the ground up in four steps: how flow / diffusion models generate (Step&nbsp;1), how to add a
+  "steering channel" to them (Step&nbsp;2), how to phrase steering as an optimal-control problem
+  (Step&nbsp;3), and how adjoint matching turns that control problem into a simple regression (Step&nbsp;4).
+</p>
+
+<div class="box intuition">
+  <div class="box-title">The one-paragraph version</div>
+  A flow model is a river that carries noise to data. To make the river deposit samples where the reward
+  is high, add a little turbulence (noise) so the flow becomes <em>steerable</em>, then compute — at every
+  point along a sampled path — which way to push. That "which way to push" signal is the
+  <strong>adjoint</strong>, obtained by running the reward's gradient <em>backward</em> along the path.
+  Training the model to follow that push is just least-squares regression.
+</div>
+
+<figure class="fig">
+<svg class="fig-svg" viewBox="0 0 720 132" role="img" aria-label="Four-step pipeline overview">
+  <defs>
+    <marker id="ovh" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#5b6474"/></marker>
+  </defs>
+  <rect x="8"   y="30" width="166" height="72" rx="10" fill="#eef2ff" stroke="#3b5bdb" stroke-width="1.5"/>
+  <rect x="190" y="30" width="166" height="72" rx="10" fill="#eef2ff" stroke="#3b5bdb" stroke-width="1.5"/>
+  <rect x="372" y="30" width="166" height="72" rx="10" fill="#eef2ff" stroke="#3b5bdb" stroke-width="1.5"/>
+  <rect x="554" y="30" width="166" height="72" rx="10" fill="#e7f6ef" stroke="#0b7a55" stroke-width="1.5"/>
+  <g text-anchor="middle">
+    <text x="91"  y="62" font-size="15" font-weight="700" fill="#1c2230">1 · Flow model</text>
+    <text x="91"  y="82" font-size="12" fill="#5b6474">noise → data (ODE)</text>
+    <text x="273" y="62" font-size="15" font-weight="700" fill="#1c2230">2 · Add noise</text>
+    <text x="273" y="82" font-size="12" fill="#5b6474">ODE → SDE</text>
+    <text x="455" y="62" font-size="15" font-weight="700" fill="#1c2230">3 · Control</text>
+    <text x="455" y="82" font-size="12" fill="#5b6474">reward + KL leash</text>
+    <text x="637" y="62" font-size="15" font-weight="700" fill="#0b7a55">4 · Adjoint match</text>
+    <text x="637" y="82" font-size="12" fill="#5b6474">→ regression</text>
+  </g>
+  <g stroke="#5b6474" stroke-width="2" marker-end="url(#ovh)">
+    <line x1="176" y1="66" x2="188" y2="66"/>
+    <line x1="358" y1="66" x2="370" y2="66"/>
+    <line x1="540" y1="66" x2="552" y2="66"/>
+  </g>
+</svg>
+<figcaption><strong>The road map.</strong> Each step below adds exactly one idea, ending in a plain least-squares training loss.</figcaption>
+</figure>
+
+<!-- ============================================================ -->
+<section id="s1">
+  <div class="kicker">Step 1</div>
+  <h2>1 · Flow matching and diffusion models</h2>
+
+  <p>
+    A generative model transforms easy noise into structured data. Let \(x_0 \sim \mathcal N(0, I)\) be a
+    Gaussian sample and \(x_1 \sim p_{\text{data}}\) a real data sample. We want a recipe that carries
+    \(x_0\) to something that looks like \(x_1\).
+  </p>
+
+  <h3>The flow: a learned velocity field</h3>
+
+  <p>
+    A <strong>continuous normalizing flow</strong> defines a time-dependent velocity field \(v(x,t)\) and
+    moves a sample by following it as an ordinary differential equation (ODE):
+  </p>
+
+  <div class="eqwrap">
+  $$
+  \frac{\mathrm{d}x_t}{\mathrm{d}t} = v(x_t, t), \qquad t : 0 \to 1 .
+  $$
+  </div>
+
+  <p>
+    Start at noise (\(t=0\)) and integrate to \(t=1\): the cloud of Gaussian points \(p_0\) is smoothly
+    transported onto the data distribution \(p_1\). The densities in between are the <em>marginals</em>
+    \(p_t\). Think of \(v\) as a wind field and each sample as a leaf riding the wind.
+  </p>
+
+  <h3>Flow matching: learning \(v\) by regression</h3>
+
+  <p>
+    We cannot regress \(v\) directly — the "correct" velocity is an average over all data points that
+    could explain a given position. <strong>Flow matching</strong> avoids this by drawing a straight line
+    between a paired noise point and data point, and regressing onto that line's (trivially known)
+    velocity. With the linear interpolant:
+  </p>
+
+  <div class="eqwrap">
+  $$
+  x_t = (1-t)\,x_0 + t\,x_1,
+  \qquad
+  \underbrace{\frac{\mathrm{d}x_t}{\mathrm{d}t} = x_1 - x_0}_{\text{just the endpoint difference}} .
+  $$
+  </div>
+
+  <p>
+    Train a network \(v_\theta\) to predict that difference. Averaged over random pairs, the minimizer is
+    exactly the marginal velocity field that generates \(p_t\):
+  </p>
+
+  <div class="eqwrap">
+  $$
+  \mathcal L_{\text{FM}}(\theta) =
+  \mathbb E_{\,t\sim U[0,1],\;x_0\sim\mathcal N(0,I),\;x_1\sim p_{\text{data}}}
+  \Big[\big\| v_\theta\big((1-t)x_0+tx_1,\;t\big) - (x_1 - x_0)\big\|^2\Big].
+  $$
+  </div>
+
+  <figure class="fig">
+  <svg class="fig-svg" viewBox="0 0 720 300" role="img" aria-label="A flow transports a noise cloud to the data distribution">
+    <defs>
+      <marker id="f1b" markerWidth="10" markerHeight="10" refX="7" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#3b5bdb"/></marker>
+      <marker id="f1t" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#5b6474"/></marker>
+    </defs>
+    <g fill="none" stroke="#c7cfe0" stroke-width="1.5">
+      <path d="M120,150 C300,110 430,120 610,150"/>
+      <path d="M112,182 C300,192 430,208 606,192"/>
+      <path d="M116,124 C300,92 430,98 606,116"/>
+    </g>
+    <g fill="#3b5bdb" fill-opacity="0.55">
+      <circle cx="85" cy="127" r="5"/><circle cx="132" cy="120" r="5"/><circle cx="98" cy="168" r="5"/>
+      <circle cx="140" cy="180" r="5"/><circle cx="108" cy="198" r="5"/><circle cx="80" cy="182" r="5"/>
+      <circle cx="122" cy="150" r="5"/><circle cx="152" cy="138" r="5"/><circle cx="92" cy="148" r="5"/>
+    </g>
+    <g fill="#0b7a55" fill-opacity="0.7">
+      <circle cx="600" cy="97" r="5"/><circle cx="632" cy="107" r="5"/><circle cx="652" cy="128" r="5"/>
+      <circle cx="660" cy="156" r="5"/><circle cx="650" cy="186" r="5"/><circle cx="626" cy="203" r="5"/>
+      <circle cx="602" cy="208" r="5"/><circle cx="590" cy="178" r="5"/><circle cx="594" cy="132" r="5"/>
+    </g>
+    <line x1="150" y1="200" x2="598" y2="116" stroke="#3b5bdb" stroke-width="2.5" stroke-dasharray="7 5" marker-end="url(#f1b)"/>
+    <circle cx="150" cy="200" r="6" fill="#3b5bdb"/>
+    <circle cx="598" cy="116" r="6" fill="#0b7a55"/>
+    <circle cx="374" cy="157" r="5" fill="#1c2230"/>
+    <rect x="298" y="120" width="210" height="20" fill="#ffffff" fill-opacity="0.85"/>
+    <text x="304" y="135" font-size="13" font-weight="600" fill="#1c2230">target velocity  v = x₁ − x₀</text>
+    <text x="136" y="222" font-size="13" font-weight="700" fill="#3b5bdb">x₀</text>
+    <text x="606" y="112" font-size="13" font-weight="700" fill="#0b7a55">x₁</text>
+    <text x="382" y="152" font-size="13" fill="#1c2230">xₜ</text>
+    <g font-size="13" text-anchor="middle">
+      <text x="110" y="52" font-weight="700" fill="#3b5bdb">noise  𝒩(0, I)</text>
+      <text x="618" y="52" font-weight="700" fill="#0b7a55">data  p₁</text>
+    </g>
+    <line x1="70" y1="268" x2="660" y2="268" stroke="#5b6474" stroke-width="1.5" marker-end="url(#f1t)"/>
+    <g font-size="12" fill="#5b6474" text-anchor="middle">
+      <text x="110" y="286">t = 0</text><text x="610" y="286">t = 1</text><text x="674" y="272">t</text>
+    </g>
+  </svg>
+  <figcaption><strong>Step 1.</strong> A flow carries a Gaussian cloud (left) onto the data distribution (right). Flow matching trains the velocity field by regressing, along the straight line from a noise point x₀ to a data point x₁, onto the constant velocity x₁ − x₀.</figcaption>
+  </figure>
+
+  <div class="box intuition">
+    <div class="box-title">Where diffusion fits in</div>
+    Diffusion models learn the same picture from a different handle: instead of a velocity they estimate
+    the <em>score</em> \(\nabla_x \log p_t(x)\) (the direction toward higher density) and generate by
+    simulating a noisy reverse process. For the Gaussian interpolant above, velocity and score are two
+    encodings of the same information — you can convert between them algebraically. That equivalence is
+    the hinge for Step&nbsp;2. <strong>Takeaway:</strong> flow matching gives a deterministic ODE;
+    diffusion gives a stochastic SDE; both can describe the very same marginals \(p_t\).
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="s2">
+  <div class="kicker">Step 2</div>
+  <h2>2 · One ODE, a whole family of SDEs (Fokker–Planck)</h2>
+
+  <p>
+    The flow ODE is deterministic: same noise in, same sample out. That leaves no room to "steer." The
+    fix is to notice that the deterministic flow is only <em>one</em> member of a whole family of
+    <strong>stochastic</strong> processes that all produce the same marginals \(p_t\). The bridge between
+    them is the Fokker–Planck equation.
+  </p>
+
+  <h3>Two ways a density can flow</h3>
+
+  <p>The ODE \(\dot x = v(x,t)\) pushes its density around by the continuity (transport) equation:</p>
+  <div class="eqwrap">
+  $$ \partial_t\, p_t = -\,\nabla\!\cdot\!\big(v\,p_t\big). $$
+  </div>
+
+  <p>A stochastic differential equation (SDE) \(\mathrm dx = f(x,t)\,\mathrm dt + \sigma(t)\,\mathrm dW\) evolves its density by the Fokker–Planck equation, which adds a spreading (diffusion) term:</p>
+  <div class="eqwrap">
+  $$ \partial_t\, p_t = -\,\nabla\!\cdot\!\big(f\,p_t\big) + \tfrac{\sigma^2}{2}\,\Delta p_t . $$
+  </div>
+
+  <p>
+    Here \(\mathrm dW\) is Brownian motion (random kicks) and \(\sigma(t)\) sets their size. Ask the SDE
+    to keep the <em>same</em> marginals as the ODE. Matching the two right-hand sides (and using
+    \(\Delta p_t = \nabla\!\cdot(p_t\,\nabla\log p_t)\)) shows the drift only has to add one score term to
+    cancel the spreading:
+  </p>
+
+  <div class="box">
+    <div class="box-title">The equivalent SDE — for any noise level \(\sigma(t)\)</div>
+    $$
+    \mathrm dx_t = \underbrace{\Big[\,v(x_t,t) + \tfrac{\sigma(t)^2}{2}\,\nabla\log p_t(x_t)\,\Big]}_{\text{base drift } b(x_t,t)}\,\mathrm dt \;+\; \sigma(t)\,\mathrm dW_t
+    $$
+    has exactly the same marginals \(p_t\) as the flow ODE \(\dot x = v\), for <em>every</em> schedule \(\sigma(t)\ge 0\). Setting \(\sigma \equiv 0\) recovers the ODE.
+  </div>
+
+  <figure class="fig">
+  <svg class="fig-svg" viewBox="0 0 720 320" role="img" aria-label="A deterministic ODE and a stochastic SDE with the same marginals">
+    <text x="40" y="30" font-size="14" font-weight="700" fill="#1c2230">Deterministic ODE&#8195;ẋ = v(x, t)</text>
+    <g fill="none" stroke="#3b5bdb" stroke-width="2" stroke-opacity="0.8">
+      <path d="M110,70  C320,50  430,52  610,72"/>
+      <path d="M108,95  C320,80  430,82  612,96"/>
+      <path d="M112,120 C320,120 430,118 610,120"/>
+      <path d="M110,145 C320,158 430,156 612,146"/>
+    </g>
+    <text x="40" y="196" font-size="14" font-weight="700" fill="#1c2230">Stochastic SDE&#8195;dx = b dt + σ(t) dW</text>
+    <g fill="none" stroke="#3b5bdb" stroke-width="1.6" stroke-opacity="0.75">
+      <polyline points="110,236 165,222 225,250 290,228 355,258 425,232 500,256 565,236 610,238"/>
+      <polyline points="108,262 170,250 232,276 300,252 365,282 430,258 505,280 568,258 612,264"/>
+      <polyline points="112,288 168,300 230,282 298,306 368,286 432,308 502,288 566,304 610,290"/>
+    </g>
+    <g fill="#3b5bdb"><circle cx="110" cy="70" r="4.5"/><circle cx="108" cy="95" r="4.5"/><circle cx="112" cy="120" r="4.5"/><circle cx="110" cy="145" r="4.5"/></g>
+    <g fill="#0b7a55"><circle cx="610" cy="72" r="4.5"/><circle cx="612" cy="96" r="4.5"/><circle cx="610" cy="120" r="4.5"/><circle cx="612" cy="146" r="4.5"/></g>
+    <g fill="#3b5bdb"><circle cx="110" cy="236" r="4.5"/><circle cx="108" cy="262" r="4.5"/><circle cx="112" cy="288" r="4.5"/></g>
+    <g fill="#0b7a55"><circle cx="610" cy="238" r="4.5"/><circle cx="612" cy="264" r="4.5"/><circle cx="610" cy="290" r="4.5"/></g>
+    <line x1="655" y1="60" x2="655" y2="300" stroke="#0b7a55" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <text x="668" y="180" font-size="12" fill="#0b7a55" transform="rotate(90 668 180)" text-anchor="middle">identical marginal p₁</text>
+    <text x="66" y="184" font-size="12" fill="#5b6474">p₀</text>
+  </svg>
+  <figcaption><strong>Step 2.</strong> The smooth deterministic flow (top) and the jittery stochastic process (bottom) start from the same noise and land in exactly the same distribution — and agree at every time in between. The injected noise is a steering channel that leaves what the model generates unchanged.</figcaption>
+  </figure>
+
+  <div class="box intuition">
+    <div class="box-title">Why do this?</div>
+    A deterministic flow has nowhere to inject a steering signal that a "stay realistic" penalty can even
+    measure. Adding calibrated noise \(\sigma(t)\,\mathrm dW\) creates that channel. From now on,
+    "steering" means <em>nudging the drift</em>, and — by Girsanov's theorem (Step&nbsp;3) — the cost of a
+    nudge is precisely a KL divergence from the original model. Noise is what makes the model tunable.
+  </div>
+
+  <div class="panel">
+    <div class="p-head">Worked example — the linear interpolant</div>
+    <div class="p-body">
+      <p>For \(x_t=(1-t)x_0+t x_1\) with \(x_0\sim\mathcal N(0,I)\), velocity and score are linked in closed form,</p>
+      <div class="eqwrap">$$ \nabla \log p_t(x) = \frac{t\,v(x,t) - x}{\,1-t\,}. $$</div>
+      <p>A convenient ("memoryless") choice of schedule is \(\sigma(t)^2 = \dfrac{2(1-t)}{t}\); plugging both into the base drift gives the tidy closed form</p>
+      <div class="eqwrap">$$ b(x,t) = v + \tfrac{\sigma^2}{2}\nabla\log p_t = 2\,v(x,t) - \frac{x}{t}. $$</div>
+      <p class="footnote" style="margin-bottom:6px;">We meet this "memoryless" schedule again in Step&nbsp;4 — it is exactly the condition adjoint matching needs.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="s3">
+  <div class="kicker">Step 3</div>
+  <h2>3 · Steering as stochastic optimal control</h2>
+
+  <p>
+    We now have a base SDE that samples like the pretrained model. We want to bend it so terminal samples
+    \(x_1\) score higher under a reward \(r(x_1)\), while paying a price for drifting away from the
+    original model. Introduce a <strong>control</strong> \(u_t\) that we add to the drift:
+  </p>
+
+  <div class="eqwrap">
+  $$
+  \mathrm dX_t = \big[\,b(X_t,t) + \sigma(t)\,u_t\,\big]\,\mathrm dt + \sigma(t)\,\mathrm dW_t,
+  \qquad X_0\sim p_0 .
+  $$
+  </div>
+
+  <p>
+    Here \(u_t\) is the extra push we get to design. Girsanov's theorem gives the price of pushing: the
+    KL divergence between the controlled process and the base process is exactly
+    \(\tfrac12\,\mathbb E\!\int_0^1 \|u_t\|^2\,\mathrm dt\). So "maximize reward but stay close to the
+    original model" becomes a <strong>stochastic optimal control (SOC)</strong> problem:
+  </p>
+
+  <div class="eqwrap">
+  $$
+  \min_{u}\; \mathbb E\!\left[\; -\,r(X_1) \;+\; \underbrace{\tfrac{1}{2}\int_0^1 \|u_t\|^2\,\mathrm dt}_{\text{= KL to the base model}} \;\right].
+  $$
+  </div>
+
+  <h3>What the optimum looks like</h3>
+
+  <p>
+    Two facts make this problem friendly. First, its solution has a closed-form <em>shape</em>: the
+    optimal terminal distribution is simply the base distribution reweighted by the exponentiated reward,
+  </p>
+
+  <div class="eqwrap">
+  $$
+  p^\star_1(x) \;\propto\; \underbrace{p_1(x)}_{\text{base model}}\;\exp\!\big(r(x)\big).
+  $$
+  </div>
+
+  <figure class="fig">
+  <svg class="fig-svg" viewBox="0 0 720 290" role="img" aria-label="The reward reweights the base distribution toward high-reward regions">
+    <defs>
+      <marker id="f3a" markerWidth="10" markerHeight="10" refX="7" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#3b5bdb"/></marker>
+      <marker id="f3r" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#9a6a00"/></marker>
+    </defs>
+    <line x1="95" y1="236" x2="640" y2="78" stroke="#9a6a00" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#f3r)"/>
+    <path d="M160,240 C205,240 210,124 250,124 C290,124 295,240 340,240 Z" fill="#3b5bdb" fill-opacity="0.16" stroke="#3b5bdb" stroke-width="2"/>
+    <path d="M380,240 C425,240 430,92 470,92 C510,92 515,240 560,240 Z" fill="#0b7a55" fill-opacity="0.16" stroke="#0b7a55" stroke-width="2"/>
+    <path d="M250,120 C330,74 400,74 466,94" fill="none" stroke="#3b5bdb" stroke-width="2" marker-end="url(#f3a)"/>
+    <rect x="300" y="56" width="150" height="20" fill="#ffffff" fill-opacity="0.9"/>
+    <text x="308" y="71" font-size="13" font-weight="600" fill="#3b5bdb">reweight by  eʳ⁽ˣ⁾</text>
+    <line x1="80" y1="240" x2="662" y2="240" stroke="#5b6474" stroke-width="1.5"/>
+    <text x="656" y="258" font-size="12" fill="#5b6474" text-anchor="end">sample  x</text>
+    <g font-size="13">
+      <rect x="96" y="40" width="14" height="14" rx="3" fill="#3b5bdb" fill-opacity="0.35" stroke="#3b5bdb"/>
+      <text x="118" y="52" fill="#1c2230">base model  p₁</text>
+      <rect x="96" y="62" width="14" height="14" rx="3" fill="#0b7a55" fill-opacity="0.35" stroke="#0b7a55"/>
+      <text x="118" y="74" fill="#1c2230">fine-tuned  p₁* ∝ p₁·eʳ</text>
+      <line x1="96" y1="94" x2="112" y2="94" stroke="#9a6a00" stroke-width="2" stroke-dasharray="6 4"/>
+      <text x="118" y="98" fill="#1c2230">reward  r(x)</text>
+    </g>
+  </svg>
+  <figcaption><strong>Step 3.</strong> Fine-tuning shifts probability mass from the base model (blue) toward high-reward regions (green) — as far as the KL leash permits, no further. The exact optimum is the base density reweighted by eʳ⁽ˣ⁾.</figcaption>
+  </figure>
+
+  <p>
+    High-reward regions get up-weighted; the base model keeps everything else honest. Second, the optimal
+    control is a feedback law driven by the gradient of a value function \(V(x,t)\) (the optimal
+    remaining cost from state \(x\) at time \(t\)):
+  </p>
+
+  <div class="eqwrap">
+  $$
+  u^\star_t = -\,\sigma(t)\,\nabla_x V(X_t,t).
+  $$
+  </div>
+
+  <div class="box warn">
+    <div class="box-title">The catch</div>
+    That formula needs \(\nabla_x V\), and \(V\) is the solution of a hard partial differential equation
+    (Hamilton–Jacobi–Bellman) — we cannot just write it down. And naïvely back-propagating \(r(X_1)\)
+    through a long, <em>stochastic</em> simulation is biased and high-variance. Step&nbsp;4 is the way out:
+    it computes the needed gradient signal exactly, one trajectory at a time, and turns fine-tuning into
+    plain regression.
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="s4">
+  <div class="kicker">Step 4</div>
+  <h2>4 · Adjoint matching</h2>
+
+  <p>
+    <a href="https://arxiv.org/abs/2409.08861">Adjoint Matching</a> (Domingo-Enrich et al., 2024) solves
+    the control problem of Step&nbsp;3 without ever touching the HJB equation. The trick is the
+    <strong>adjoint state</strong> \(a_t\): the sensitivity of the terminal reward to where the trajectory
+    is at time \(t\). Intuitively, \(a_t\) answers "if I nudge the sample here, how much better is the
+    final reward?" — and the optimal push is simply to move along it.
+  </p>
+
+  <h3>The adjoint runs the reward gradient backward</h3>
+
+  <p>
+    Simulate one trajectory \(\{X_t\}\) from the base SDE. Seed the adjoint at the end with the reward
+    gradient, then transport it <em>backward</em> in time using the (transpose of the) Jacobian of the
+    base drift:
+  </p>
+
+  <div class="eqwrap">
+  $$
+  \frac{\mathrm d a_t}{\mathrm dt} = -\big(\nabla_x b(X_t,t)\big)^{\!\top} a_t,
+  \qquad
+  a_1 = -\,\nabla_{x} r(X_1).
+  $$
+  </div>
+
+  <p>
+    This is a small, <em>linear</em> ODE — cheap and stable. Each backward Euler step is
+    \(a_{t} = a_{t+h} + h\,(\nabla_x b)^{\!\top} a_{t+h}\), and the vector \((\nabla_x b)^{\!\top} a\) is
+    produced directly by one reverse-mode autodiff call (a vector–Jacobian product) — the Jacobian matrix
+    is never formed. Compare this to backprop-through-time: instead of differentiating the whole noisy
+    rollout at once, we integrate a tidy linear equation backward.
+  </p>
+
+  <figure class="fig">
+  <svg class="fig-svg" viewBox="0 0 720 250" role="img" aria-label="The adjoint is seeded at the endpoint and integrated backward along the path">
+    <defs>
+      <marker id="f4f" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#3b5bdb"/></marker>
+      <marker id="f4g" markerWidth="10" markerHeight="10" refX="7" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#0b7a55"/></marker>
+    </defs>
+    <path d="M110,196 C250,180 400,164 618,138" fill="none" stroke="#3b5bdb" stroke-width="2" stroke-opacity="0.5" marker-end="url(#f4f)"/>
+    <g fill="#3b5bdb">
+      <circle cx="110" cy="196" r="5"/><circle cx="192" cy="184" r="5"/><circle cx="278" cy="174" r="5"/>
+      <circle cx="362" cy="166" r="5"/><circle cx="452" cy="156" r="5"/><circle cx="540" cy="146" r="5"/><circle cx="612" cy="138" r="5"/>
+    </g>
+    <path d="M618,120 C430,58 250,58 116,92" fill="none" stroke="#0b7a55" stroke-width="2.5" marker-end="url(#f4g)"/>
+    <rect x="252" y="46" width="300" height="20" fill="#ffffff" fill-opacity="0.9"/>
+    <text x="258" y="61" font-size="13" font-weight="600" fill="#0b7a55">adjoint ODE, backward:  ȧ = −(∇ₓ b)ᵀ a</text>
+    <line x1="618" y1="138" x2="672" y2="96" stroke="#0b7a55" stroke-width="2.5" marker-end="url(#f4g)"/>
+    <rect x="586" y="152" width="132" height="18" fill="#ffffff" fill-opacity="0.9"/>
+    <text x="592" y="166" font-size="12" font-weight="600" fill="#0b7a55">seed  a₁ = −∇r(x₁)</text>
+    <g stroke="#0b7a55" stroke-width="2" marker-end="url(#f4g)">
+      <line x1="278" y1="174" x2="292" y2="136"/>
+      <line x1="452" y1="156" x2="466" y2="118"/>
+    </g>
+    <rect x="300" y="122" width="200" height="18" fill="#ffffff" fill-opacity="0.9"/>
+    <text x="306" y="136" font-size="12" fill="#0b7a55">−(σ²/2) aₜ  nudges the velocity</text>
+    <g font-size="12" fill="#5b6474"><text x="98" y="220">t = 0</text><text x="600" y="162">t = 1</text></g>
+  </svg>
+  <figcaption><strong>Step 4.</strong> Seed the adjoint at the endpoint with the reward gradient (−∇r), then carry it <em>backward</em> along the sampled path. At every point it says which way to nudge the flow's velocity, −(σ²/2)aₜ, toward higher reward. Fitting the model to that nudge is the entire training loss.</figcaption>
+  </figure>
+
+  <h3>From adjoint to a regression target</h3>
+
+  <p>
+    The central result of adjoint matching: the optimal control is just the (scaled) adjoint,
+    \(u^\star_t = -\sigma(t)\,a_t\). Equivalently, the fine-tuned model's <em>velocity field</em> is the
+    base field minus a small adjoint correction,
+  </p>
+
+  <div class="eqwrap">
+  $$
+  v^\star(x,t) \;=\; v_{\text{base}}(x,t)\;-\;\frac{\sigma(t)^2}{2}\,a_t .
+  $$
+  </div>
+
+  <p>
+    So we do not solve a control problem at all — we build a <strong>regression target</strong>. Simulate
+    a path, compute the adjoint along it, form \(v^\star\) at each time point, and fit the network to it
+    by least squares:
+  </p>
+
+  <div class="eqwrap">
+  $$
+  \mathcal L_{\text{AM}}(\theta) \;=\; \mathbb E\!\left[\;\sum_{i} \big\| v_\theta(X_{t_i}, t_i) \;-\; v^\star(X_{t_i}, t_i)\big\|^2 \right].
+  $$
+  </div>
+
+  <div class="box intuition">
+    <div class="box-title">Reading the correction</div>
+    At the end of the path the correction is \(-\tfrac{\sigma^2}{2}a_1 = +\tfrac{\sigma^2}{2}\nabla_x r\):
+    the velocity is pushed <em>up the reward gradient</em>, so final samples drift toward higher reward.
+    The backward adjoint ODE carries that signal to <em>every earlier point</em>, so the whole flow — not
+    just its endpoint — becomes reward-aware in a self-consistent way.
+  </div>
+
+  <div class="box warn">
+    <div class="box-title">Why the "memoryless" noise schedule matters</div>
+    The clean identities above (a single regression recovering the optimal control) hold when the noise
+    schedule \(\sigma(t)\) is chosen so the controlled process is <em>memoryless</em> — its behavior does
+    not secretly depend on where it started. This is the schedule flagged in Step&nbsp;2
+    (\(\sigma^2 = 2(1-t)/t\) for the linear interpolant). With the wrong schedule the adjoint objective
+    would be biased; with the memoryless one, matching the adjoint is exactly right.
+  </div>
+
+  <h3>The algorithm, end to end</h3>
+
+  <ol class="steps">
+    <li><strong>Start</strong> from a pretrained flow / diffusion model, i.e. a base velocity field \(v_{\text{base}}\), a reward \(r\), and a memoryless noise schedule \(\sigma(t)\).</li>
+    <li><strong>Roll out</strong> a trajectory from the base SDE \(\mathrm dx = b\,\mathrm dt + \sigma\,\mathrm dW\), storing the states \(X_{t_0},\dots,X_{t_N}\).</li>
+    <li><strong>Seed &amp; solve the adjoint</strong> backward: \(a_1 = -\nabla_x r(X_1)\), then \(\dot a = -(\nabla_x b)^{\!\top} a\) down to \(t=0\).</li>
+    <li><strong>Form the target</strong> \(v^\star(X_{t_i},t_i) = v_{\text{base}} - \tfrac{\sigma^2}{2}a_{t_i}\) at each stored time.</li>
+    <li><strong>Regress</strong>: take a gradient step on \(\sum_i \|v_\theta(X_{t_i},t_i) - v^\star(X_{t_i},t_i)\|^2\). Repeat.</li>
+  </ol>
+
+  <pre class="standalone"><span class="tok-c"># Adjoint Matching — one training iteration (schematic)</span>
+X = simulate_base_sde(v_base, sigma)          <span class="tok-c"># store states X[0..N] along the path</span>
+a = -grad(reward, X[N])                        <span class="tok-c"># terminal adjoint  a_1 = -∇r(x_1)</span>
+
+<span class="tok-k">for</span> i <span class="tok-k">in</span> reversed(range(N)):                   <span class="tok-c"># integrate the adjoint ODE backward</span>
+    b = <span class="tok-k">lambda</span> x: v_base(x, t[i]) + <span class="tok-n">0.5</span>*sigma(t[i])**<span class="tok-n">2</span> * score(x, t[i])
+    a = a + h * vjp(b, X[i])(a)                <span class="tok-c"># (∇_x b)ᵀ a  via reverse-mode autodiff</span>
+    v_star[i] = v_base(X[i], t[i]) - <span class="tok-n">0.5</span>*sigma(t[i])**<span class="tok-n">2</span> * a
+
+loss = sum(||v_theta(X[i], t[i]) - v_star[i]||**<span class="tok-n">2</span> <span class="tok-k">for</span> i <span class="tok-k">in</span> range(N))
+sgd_step(loss)                                 <span class="tok-c"># plain least-squares regression</span></pre>
+
+  <hr>
+
+  <div class="box intuition">
+    <div class="box-title">The whole story in one breath</div>
+    A flow model (<em>Step 1</em>) carries noise to data by following a learned velocity. Add noise to
+    turn it into an equivalent SDE with the same marginals (<em>Step 2</em>), which gives you a steering
+    channel whose usage cost is a KL divergence. Ask for the steered process that maximizes reward under
+    that KL leash — a stochastic control problem whose optimum reweights the base model by
+    \(e^{\,r}\) (<em>Step 3</em>). Rather than solving the control PDE, run the reward gradient backward
+    along a sampled path to get the adjoint, and regress the model onto the tiny adjoint-corrected
+    velocity target (<em>Step 4</em>). Fine-tuning a generative model becomes least squares.
+  </div>
+
+  <p class="footnote">
+    Primary reference: C. Domingo-Enrich, M. Drozdzal, B. Karrer, R. T. Q. Chen,
+    <em>Adjoint Matching: Fine-tuning Flow and Diffusion Generative Models with Memoryless Stochastic
+    Optimal Control</em>, arXiv:2409.08861. Background: flow matching (Lipman et al.; Liu et al., rectified
+    flow) and score-based diffusion (Song et al.).
+  </p>
+</section>
+
+</main>
+</div>
+</body>
+</html>
