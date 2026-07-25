@@ -1,4 +1,4 @@
-for seed in 5 6; do
+for seed in 7; do
   for env_name in antsoccer-arena-navigate-singletask-task1-v0 \
                   antsoccer-arena-navigate-singletask-task2-v0 \
                   antsoccer-arena-navigate-singletask-task3-v0 \
