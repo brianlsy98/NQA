@@ -1,6 +1,7 @@
 import d4rl
 import gymnasium
 import numpy as np
+import shimmy  # noqa: F401  (registers GymV21Environment-v0 with gymnasium)
 
 from envs.env_utils import EpisodeMonitor
 from utils.datasets import Dataset
@@ -8,7 +9,9 @@ from utils.datasets import Dataset
 
 def make_env(env_name):
     """Make D4RL environment."""
-    env = gymnasium.make('GymV21Environment-v0', env_id=env_name)
+    env = gymnasium.make(
+        'GymV21Environment-v0', env_id=env_name, make_kwargs=dict(disable_env_checker=True)
+    )
     env = EpisodeMonitor(env)
     return env
 
@@ -23,7 +26,7 @@ def get_dataset(
         env: Environment instance.
         env_name: Name of the environment.
     """
-    dataset = d4rl.qlearning_dataset(env)
+    dataset = d4rl.qlearning_dataset(env.unwrapped)
 
     terminals = np.zeros_like(dataset['rewards'])  # Indicate the end of an episode.
     masks = np.zeros_like(dataset['rewards'])  # Indicate whether we should bootstrap from the next state.

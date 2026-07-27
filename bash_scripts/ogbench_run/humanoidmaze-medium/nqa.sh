@@ -1,9 +1,9 @@
-for seed in 7; do
-  for env_name in antmaze-large-navigate-singletask-task1-v0 \
-                  antmaze-large-navigate-singletask-task2-v0 \
-                  antmaze-large-navigate-singletask-task3-v0 \
-                  antmaze-large-navigate-singletask-task4-v0 \
-                  antmaze-large-navigate-singletask-task5-v0; do
+for seed in 0 1 2 3 4 5 6 7; do
+  for env_name in humanoidmaze-medium-navigate-singletask-task1-v0 \
+                  humanoidmaze-medium-navigate-singletask-task2-v0 \
+                  humanoidmaze-medium-navigate-singletask-task3-v0 \
+                  humanoidmaze-medium-navigate-singletask-task4-v0 \
+                  humanoidmaze-medium-navigate-singletask-task5-v0; do
 
     for horizon_length in 5; do
       for action_horizon_length in 1; do
@@ -22,7 +22,7 @@ for seed in 7; do
                 --agent.inv_temp=${inv_temp} \
                 --agent.tr_bound=${tr_bound} \
                 --agent.expectile=${expectile} \
-                --agent.discount=0.995 \
+                --agent.discount=0.999 \
                 --horizon_length=${horizon_length} \
               echo ""
             done
