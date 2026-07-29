@@ -1,8 +1,5 @@
-for seed in 0; do
-  for env_name in humanoidmaze-giant-navigate-singletask-task1-v0 \
-                  humanoidmaze-giant-navigate-singletask-task2-v0 \
-                  humanoidmaze-giant-navigate-singletask-task3-v0 \
-                  humanoidmaze-giant-navigate-singletask-task4-v0 \
+for seed in 1; do
+  for env_name in humanoidmaze-giant-navigate-singletask-task4-v0 \
                   humanoidmaze-giant-navigate-singletask-task5-v0; do
 
     for horizon_length in 5; do
