@@ -1,4 +1,4 @@
-for seed in 0 1; do
+for seed in 2 3; do
   for env_name in humanoidmaze-large-navigate-singletask-task1-v0; do
 
     for horizon_length in 5; do
