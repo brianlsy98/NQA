@@ -23,7 +23,7 @@ for seed in "${seeds[@]}"; do
     case "${method}" in
       qam_dqc)
         method_args=(
-          --agent=agents/etc/qam_dqc.py
+          --agent=agents/ablation/qam_dqc.py
           --agent.inv_temp="${inv_temp}"
           --agent.num_qs=2
           --agent.q_agg=mean
@@ -36,7 +36,7 @@ for seed in "${seeds[@]}"; do
         ;;
       qam_nqc)
         method_args=(
-          --agent=agents/etc/qam_nqc.py
+          --agent=agents/ablation/qam_nqc.py
           --agent.inv_temp="${inv_temp}"
           --agent.num_qs=2
           --agent.num_zs=2
@@ -47,7 +47,7 @@ for seed in "${seeds[@]}"; do
         ;;
       qaa_dqc)
         method_args=(
-          --agent=agents/etc/qaa_dqc.py
+          --agent=agents/ablation/qaa_dqc.py
           --agent.inv_temp="${inv_temp}"
           --agent.tr_bound="${tr_bound}"
           --agent.num_qs=2

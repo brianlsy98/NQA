@@ -14,10 +14,10 @@ from agents.nqa import NQAAgent
 
 
 #### Ablation
-from agents.etc.qam_dqc import QAMDQCAgent
-from agents.etc.qam_nqc import QAMNQCAgent
-from agents.etc.qam_wo_adjoints import QAMWithoutAdjointsAgent
-from agents.etc.qaa_dqc import QAADQCAgent
+from agents.ablation.qam_dqc import QAMDQCAgent
+from agents.ablation.qam_nqc import QAMNQCAgent
+from agents.ablation.qam_wo_adjoints import QAMWithoutAdjointsAgent
+from agents.ablation.qaa_dqc import QAADQCAgent
 
 agents = dict(
     ifql=IFQLAgent,

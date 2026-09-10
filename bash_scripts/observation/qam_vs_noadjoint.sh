@@ -23,19 +23,19 @@ for seed in "${seeds[@]}"; do
           ;;
         noadjoint_same)
           arm_args=(
-            --agent=agents/etc/qam_wo_adjoints.py
+            --agent=agents/ablation/qam_wo_adjoints.py
             --agent.q_grad_mode=same
           )
           ;;
         noadjoint_qgf)
           arm_args=(
-            --agent=agents/etc/qam_wo_adjoints.py
+            --agent=agents/ablation/qam_wo_adjoints.py
             --agent.q_grad_mode=qgf
           )
           ;;
         noadjoint_mid)
           arm_args=(
-            --agent=agents/etc/qam_wo_adjoints.py
+            --agent=agents/ablation/qam_wo_adjoints.py
             --agent.q_grad_mode=mid
           )
           ;;
