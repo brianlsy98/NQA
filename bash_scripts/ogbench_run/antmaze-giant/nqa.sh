@@ -1,34 +1,24 @@
-for seed in 0 1 2 3 4 5 6 7; do
+for seed in 0 1 2; do
   for env_name in antmaze-giant-navigate-singletask-task1-v0 \
                   antmaze-giant-navigate-singletask-task2-v0 \
                   antmaze-giant-navigate-singletask-task3-v0 \
                   antmaze-giant-navigate-singletask-task4-v0 \
                   antmaze-giant-navigate-singletask-task5-v0; do
 
-    for horizon_length in 5; do
-      for action_horizon_length in 1; do
-        for inv_temp in 3; do
-          for tr_bound in -1; do
-            for expectile in 0.9; do
-              echo ""
-              echo "--- Running task: $env_name with NQA ---"
-              python main.py \
-                --run_group=nqa \
-                --tags=sweep \
-                --seed=${seed} \
-                --env_name=${env_name} \
-                --agent=agents/nqa.py \
-                --agent.action_horizon_length=${action_horizon_length} \
-                --agent.inv_temp=${inv_temp} \
-                --agent.tr_bound=${tr_bound} \
-                --agent.expectile=${expectile} \
-                --agent.discount=0.995 \
-                --horizon_length=${horizon_length} \
-              echo ""
-            done
-          done
-        done
-      done
-    done
-  done  
+    echo ""
+    echo "--- Running task: $env_name with nqa ---"
+    python main.py \
+      --run_group=nqa \
+      --tags=baseline \
+      --seed=${seed} \
+      --env_name=${env_name} \
+      --agent=agents/nqa.py \
+      --agent.discount=0.995 \
+      --agent.action_horizon_length=1 \
+      --agent.inv_temp=3 \
+      --agent.tr_bound=-1 \
+      --agent.expectile=0.9 \
+      --horizon_length=5
+    echo ""
+  done
 done

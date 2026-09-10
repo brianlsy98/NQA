@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+readonly -a seeds=(0)
+readonly -a env_names=(
+  antmaze-giant-navigate-singletask-task1-v0
+  antmaze-giant-navigate-singletask-task2-v0
+  antmaze-giant-navigate-singletask-task3-v0
+  antmaze-giant-navigate-singletask-task4-v0
+  antmaze-giant-navigate-singletask-task5-v0
+)
+readonly -a methods=(ifql dsrl qam dqc rebrac fql cgq fan)
+
+for seed in "${seeds[@]}"; do
+  for env_name in "${env_names[@]}"; do
+    for method in "${methods[@]}"; do
+      horizon_length=5
+      case "${method}" in
+        ifql)
+          method_args=(
+            --agent=agents/ifql.py
+            --agent.num_samples=32
+            --agent.kappa=0.8
+            --agent.num_qs=2
+          )
+          ;;
+        dsrl)
+          method_args=(
+            --agent=agents/dsrl.py
+            --agent.noise_scale=1.2
+            --agent.num_qs=2
+          )
+          ;;
+        qam)
+          method_args=(
+            --agent=agents/qam.py
+            --agent.inv_temp=0.3
+            --agent.fql_alpha=0
+            --agent.edit_scale=0
+            --agent.num_qs=2
+          )
+          ;;
+        dqc)
+          method_args=(
+            --agent=agents/dqc.py
+            --agent.q_agg=mean
+            --agent.kappa_d=0.5
+            --agent.kappa_b=0.5
+            --agent.use_chunk_critic=True
+            --agent.best_of_n=32
+            --agent.policy_chunk_size=1
+          )
+          ;;
+        rebrac)
+          method_args=(
+            --agent=agents/rebrac.py
+            --agent.alpha_actor=0.01
+            --agent.actor_noise=0.1
+            --agent.num_qs=2
+          )
+          ;;
+        fql)
+          method_args=(
+            --agent=agents/fql.py
+            --agent.q_agg=mean
+            --agent.alpha=3
+            --agent.num_qs=2
+          )
+          ;;
+        cgq)
+          method_args=(
+            --agent=agents/cgq.py
+            --agent.alpha=300
+            --agent.step_alpha=10
+            --agent.beta=0.01
+            --agent.anchor_expectile=0.8
+            --agent.action_horizon_length=1
+          )
+          ;;
+        fan)
+          method_args=(
+            --agent=agents/fan.py
+            --agent.alpha1=10
+            --agent.alpha2=0.1
+            --agent.expectile=0.9
+          )
+          ;;
+      esac
+
+      echo "--- Running ${env_name} with ${method}, seed ${seed} ---"
+      python main.py \
+        --run_group="${method}" \
+        --tags=baseline \
+        --seed="${seed}" \
+        --env_name="${env_name}" \
+        "${method_args[@]}" \
+        --agent.discount=0.995 \
+        --horizon_length="${horizon_length}"
+    done
+  done
+done

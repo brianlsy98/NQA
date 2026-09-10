@@ -86,7 +86,8 @@ class LoggingHelper:
 
 def main(_):
     exp_name = get_exp_name(FLAGS)
-    run = setup_wandb(project='nqa', group=FLAGS.run_group, name=exp_name, tags=FLAGS.tags.split(","))
+    run = setup_wandb(project='nqa', group=FLAGS.run_group, name=exp_name,
+                      tags=FLAGS.tags.split(","), mode=os.environ.get('WANDB_MODE', 'offline'))
     FLAGS.save_dir = os.path.join(FLAGS.save_dir, wandb.run.project, FLAGS.run_group, FLAGS.env_name, f"seed_{FLAGS.seed}", exp_name)
     
     # data loading
@@ -398,7 +399,7 @@ def main(_):
 
     # a token to indicate a successfully finished run
     with open(os.path.join(FLAGS.save_dir, 'token.tk'), 'w') as f:
-        f.write(run.url)
+        f.write(run.url or f'offline:{run.id}')
 
     # cleanup
     if FLAGS.auto_cleanup:

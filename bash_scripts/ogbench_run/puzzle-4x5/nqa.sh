@@ -1,0 +1,24 @@
+for seed in 0 1 2; do
+  for env_name in puzzle-4x5-play-singletask-task1-v0 \
+                  puzzle-4x5-play-singletask-task2-v0 \
+                  puzzle-4x5-play-singletask-task3-v0 \
+                  puzzle-4x5-play-singletask-task4-v0 \
+                  puzzle-4x5-play-singletask-task5-v0; do
+
+    echo ""
+    echo "--- Running task: $env_name with nqa ---"
+    python main.py \
+      --run_group=nqa \
+      --tags=baseline \
+      --seed=${seed} \
+      --env_name=${env_name} \
+      --agent=agents/nqa.py \
+      --agent.discount=0.995 \
+      --agent.action_horizon_length=3 \
+      --agent.inv_temp=0.3 \
+      --agent.tr_bound=3 \
+      --agent.expectile=0.9 \
+      --horizon_length=5
+    echo ""
+  done
+done
