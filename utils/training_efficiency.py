@@ -1,4 +1,9 @@
-"""Measure wall-clock runtime per training step for every agent."""
+"""Measure wall-clock runtime per training step for every agent.
+
+Run from the repository root, where --agents_dir (default ./agents) resolves:
+
+    python -m utils.training_efficiency
+"""
 
 from __future__ import annotations
 

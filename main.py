@@ -2,7 +2,7 @@ import glob, tqdm, wandb, os, json, random, time, warnings, jax
 
 from absl import app, flags
 from ml_collections import config_flags
-from log_utils import setup_wandb, get_exp_name, get_flag_dict, CsvLogger
+from utils.log_utils import setup_wandb, get_exp_name, get_flag_dict, CsvLogger
 
 from envs.env_utils import make_env_and_datasets
 from envs.ogbench_utils import make_ogbench_env_and_datasets
@@ -10,7 +10,7 @@ from envs.ogbench_utils import make_ogbench_env_and_datasets
 from utils.flax_utils import save_agent, restore_agent
 from utils.datasets import Dataset, ReplayBuffer
 
-from evaluation import evaluate
+from utils.evaluation import evaluate
 from agents import agents
 import numpy as np
 
@@ -28,6 +28,7 @@ flags.DEFINE_integer('buffer_size', 1000000, 'Replay buffer size.')
 flags.DEFINE_integer('log_interval', 5000, 'Logging interval.')
 flags.DEFINE_integer('eval_interval', 50000, 'Evaluation interval.')
 flags.DEFINE_integer('save_interval', 50000, 'Save interval.') # for the offline stage only.
+flags.DEFINE_integer('online_save_interval', 0, 'Save interval for the online stage (0 = never). The final online step is always saved when this is positive.')
 flags.DEFINE_integer('start_training', 5000, 'when does training start')
 
 flags.DEFINE_integer('utd_ratio', 1, "update to data ratio")
@@ -393,6 +394,13 @@ def main(_):
                 video_frame_skip=FLAGS.video_frame_skip,
             )
             logger.log(eval_info, "eval", step=log_step)
+
+        # saving. No progress.tk is written here: online restoring is not
+        # supported, so a restarted run always redoes the online stage.
+        if FLAGS.online_save_interval > 0 and \
+            (i == FLAGS.online_steps or i % FLAGS.online_save_interval == 0):
+            save_agent(agent, FLAGS.save_dir, log_step)
+            save_csv_loggers(csv_loggers, FLAGS.save_dir)
 
     for key, csv_logger in logger.csv_loggers.items():
         csv_logger.close()
