@@ -1,4 +1,5 @@
 import os
+import json
 from datetime import datetime
 
 import absl.flags as flags
@@ -82,11 +83,59 @@ def get_hash(s):
     hex_digest = sha256_hash.hexdigest()
     return hex_digest
 
+# Flags that define a run's *scientific identity*. Only these determine the run
+# hash (and therefore the output directory). Adding a new operational/logging
+# flag (interval, save-cadence, video, cleanup, etc.) will NOT change the hash of
+# existing runs, so `token.tk` skip / `progress.tk` resume keep matching.
+#
+# IMPORTANT: if you add a NEW flag that changes what is *learned* (a new training
+# hyperparameter, data-selection knob, etc.), add its name here. All agent
+# hyperparameters live inside the `agent` ConfigDict and are captured wholesale,
+# so per-method / ablation configs are already covered.
+IDENTITY_FLAGS = (
+    'seed',
+    'env_name',
+    'offline_steps',
+    'online_steps',
+    'buffer_size',
+    'start_training',
+    'utd_ratio',
+    'dataset_proportion',
+    'dataset_replace_interval',
+    'ogbench_dataset_dir',
+    'horizon_length',
+    'sparse',
+    'balanced_sampling',
+    'agent',
+)
+
+
+def _canonicalize(value):
+    """Convert a flag value to a JSON-serializable, order-stable form."""
+    if isinstance(value, ml_collections.ConfigDict):
+        value = value.to_dict()
+    if isinstance(value, dict):
+        return {k: _canonicalize(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonicalize(v) for v in value]
+    return value
+
+
+def get_identity_string(flag_dict):
+    """Deterministic string built from the identity flags only.
+
+    `flag_dict` is a plain dict of flag values (e.g. the output of
+    `get_flag_dict()` at run time, or a loaded `flags.json`). Building the hash
+    from a dict rather than from `flags.flags_into_string()` is what makes the
+    hash independent of which *other* flags happen to be defined in the codebase.
+    """
+    identity = {k: _canonicalize(flag_dict.get(k)) for k in IDENTITY_FLAGS}
+    return json.dumps(identity, sort_keys=True, default=str)
+
+
 def get_exp_name(flags):
-    """Return the experiment name."""
-    s = flags.flags_into_string()
-    exp_name = s
-    return get_hash(exp_name)
+    """Return the experiment name (hash of the identity flags)."""
+    return get_hash(get_identity_string(get_flag_dict()))
 
 
 def get_flag_dict():
