@@ -4,13 +4,13 @@ set -euo pipefail
 
 readonly -a seeds=(0)
 readonly -a env_names=(
-  antmaze-large-navigate-singletask-task1-v0
+  # antmaze-large-navigate-singletask-task1-v0
   antmaze-large-navigate-singletask-task2-v0
   antmaze-large-navigate-singletask-task3-v0
   antmaze-large-navigate-singletask-task4-v0
   antmaze-large-navigate-singletask-task5-v0
 )
-readonly -a methods=(qam dsrl)
+readonly -a methods=(qam)
 
 for seed in "${seeds[@]}"; do
   for env_name in "${env_names[@]}"; do
@@ -36,7 +36,7 @@ for seed in "${seeds[@]}"; do
         qam)
           method_args=(
             --agent=agents/qam.py
-            --agent.inv_temp=0.1
+            --agent.inv_temp=1
             --agent.fql_alpha=0
             --agent.edit_scale=0
             --agent.num_qs=2

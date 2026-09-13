@@ -6,18 +6,27 @@ set -euo pipefail
 readonly dataset_dir="${OGBENCH_DIR}/data/cube-quadruple-play-100m-v0"
 
 readonly -a seeds=(0)
-readonly -a env_names=(
-  cube-quadruple-play-singletask-task1-v0
-  cube-quadruple-play-singletask-task2-v0
-  cube-quadruple-play-singletask-task3-v0
-  cube-quadruple-play-singletask-task4-v0
-  cube-quadruple-play-singletask-task5-v0
+readonly -a jobs=(
+  "cube-quadruple-play-singletask-task4-v0 dsrl"
+  "cube-quadruple-play-singletask-task4-v0 qam"
+  "cube-quadruple-play-singletask-task4-v0 dqc"
+  "cube-quadruple-play-singletask-task4-v0 rebrac"
+  "cube-quadruple-play-singletask-task4-v0 fql"
+  "cube-quadruple-play-singletask-task4-v0 cgq"
+  "cube-quadruple-play-singletask-task4-v0 fan"
+  "cube-quadruple-play-singletask-task5-v0 ifql"
+  "cube-quadruple-play-singletask-task5-v0 dsrl"
+  "cube-quadruple-play-singletask-task5-v0 qam"
+  "cube-quadruple-play-singletask-task5-v0 dqc"
+  "cube-quadruple-play-singletask-task5-v0 rebrac"
+  "cube-quadruple-play-singletask-task5-v0 fql"
+  "cube-quadruple-play-singletask-task5-v0 cgq"
+  "cube-quadruple-play-singletask-task5-v0 fan"
 )
-readonly -a methods=(ifql dsrl qam dqc rebrac fql cgq fan)
 
 for seed in "${seeds[@]}"; do
-  for env_name in "${env_names[@]}"; do
-    for method in "${methods[@]}"; do
+  for job in "${jobs[@]}"; do
+      read -r env_name method <<< "${job}"
       horizon_length=5
       case "${method}" in
         ifql)
@@ -101,6 +110,5 @@ for seed in "${seeds[@]}"; do
         "${method_args[@]}" \
         --agent.discount=0.999 \
         --horizon_length="${horizon_length}"
-    done
   done
 done

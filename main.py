@@ -88,7 +88,7 @@ class LoggingHelper:
 def main(_):
     exp_name = get_exp_name(FLAGS)
     run = setup_wandb(project='nqa', group=FLAGS.run_group, name=exp_name,
-                      tags=FLAGS.tags.split(","), mode=os.environ.get('WANDB_MODE', 'offline'))
+                      tags=FLAGS.tags.split(","), mode=os.environ.get('WANDB_MODE', 'online'))
     FLAGS.save_dir = os.path.join(FLAGS.save_dir, wandb.run.project, FLAGS.run_group, FLAGS.env_name, f"seed_{FLAGS.seed}", exp_name)
     
     # data loading

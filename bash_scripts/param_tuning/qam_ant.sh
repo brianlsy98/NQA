@@ -18,15 +18,15 @@ for seed in "${seeds[@]}"; do
     case "${env_name}" in
       antmaze-giant-navigate-singletask-task1-v0)
         discount=0.995
-        inv_temps=(0.3 1 0.1 3)
+        inv_temps=(10)
         ;;
       antmaze-large-navigate-singletask-task1-v0)
         discount=0.995
-        inv_temps=(0.1 0.3 0.03 1)
+        inv_temps=(3 10)
         ;;
       antsoccer-arena-navigate-singletask-task4-v0)
         discount=0.995
-        inv_temps=(0.1 0.3 0.03 1)
+        inv_temps=(1 3 10)
         ;;
     esac
     for inv_temp in "${inv_temps[@]}"; do
