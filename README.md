@@ -89,6 +89,8 @@ These scripts run experiments sequentially. Check the seed lists, task lists, an
 
 ### Configure 100M datasets
 
+To obtain the 100M datasets, follow the [large-dataset instructions in the horizon-reduction repository](https://github.com/seohongpark/horizon-reduction#using-large-datasets).
+
 The `humanoidmaze-giant-100M`, `cube-quadruple-100M`, and `puzzle-4x6-100M` launchers read dataset shards from `${OGBENCH_DIR}/data/`. Set `OGBENCH_DIR` to the parent of your `data` directory, with the following layout:
 
 ```text
