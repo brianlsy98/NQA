@@ -18,6 +18,17 @@ readonly -a methods=(ifql dsrl qam dqc rebrac fql cgq fan)
 for seed in "${seeds[@]}"; do
   for env_name in "${env_names[@]}"; do
     for method in "${methods[@]}"; do
+      # These seed-0 runs already have all six final evaluation checkpoints.
+      case "${seed}:${env_name}:${method}" in
+        0:puzzle-4x6-play-singletask-task1-v0:qam|\
+        0:puzzle-4x6-play-singletask-task2-v0:cgq|\
+        0:puzzle-4x6-play-singletask-task3-v0:cgq|\
+        0:puzzle-4x6-play-singletask-task4-v0:cgq|\
+        0:puzzle-4x6-play-singletask-task5-v0:cgq)
+          continue
+          ;;
+      esac
+
       horizon_length=5
       case "${method}" in
         ifql)

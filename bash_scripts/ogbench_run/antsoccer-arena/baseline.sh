@@ -7,8 +7,8 @@ readonly -a env_names=(
   antsoccer-arena-navigate-singletask-task1-v0
   antsoccer-arena-navigate-singletask-task2-v0
   antsoccer-arena-navigate-singletask-task3-v0
-  antsoccer-arena-navigate-singletask-task4-v0
-  antsoccer-arena-navigate-singletask-task5-v0
+  # antsoccer-arena-navigate-singletask-task4-v0
+  # antsoccer-arena-navigate-singletask-task5-v0
 )
 readonly -a methods=(ifql dsrl qam dqc rebrac fql cgq fan)
 

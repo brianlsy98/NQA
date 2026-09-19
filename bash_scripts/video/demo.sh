@@ -42,7 +42,9 @@ for env_name in "${envs[@]}"; do
   # Per-environment hyperparameters, matching bash_scripts/ogbench_run/.
   case "${env_name}" in
     puzzle-4x6-play-singletask-task1-v0)
-      dataset_args=(--ogbench_dataset_dir="${OGBENCH_DIR}/data/puzzle-4x6-play-100m-v0")
+      dataset_args=(
+        --ogbench_dataset_dir="${OGBENCH_DIR}/data/puzzle-4x6-play-100m-v0"
+      )
       agent_args=(--agent.discount=0.999 --agent.inv_temp=0.1 --agent.tr_bound=1)
       ;;
     scene-play-singletask-task5-v0)
@@ -50,7 +52,9 @@ for env_name in "${envs[@]}"; do
       agent_args=(--agent.discount=0.995 --agent.inv_temp=0.03 --agent.tr_bound=-1)
       ;;
     cube-quadruple-play-singletask-task1-v0)
-      dataset_args=(--ogbench_dataset_dir="${OGBENCH_DIR}/data/cube-quadruple-play-100m-v0")
+      dataset_args=(
+        --ogbench_dataset_dir="${OGBENCH_DIR}/data/cube-quadruple-play-100m-v0"
+      )
       agent_args=(--agent.discount=0.999 --agent.inv_temp=1 --agent.tr_bound=1)
       ;;
     *)

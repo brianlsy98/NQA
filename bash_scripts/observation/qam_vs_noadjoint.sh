@@ -54,7 +54,6 @@ for seed in "${seeds[@]}"; do
         --agent.num_qs=2 \
         --agent.batch_size=12288 \
         --ogbench_dataset_dir=bash_scripts/observation/data \
-        --dataset_replace_interval=100000000 \
         --horizon_length="${horizon_length}"
     done
   done

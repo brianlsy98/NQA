@@ -8,10 +8,10 @@ readonly dataset_dir="${OGBENCH_DIR}/data/humanoidmaze-giant-navigate-100m-v0"
 readonly -a seeds=(0)
 readonly -a env_names=(
   humanoidmaze-giant-navigate-singletask-task1-v0
-  humanoidmaze-giant-navigate-singletask-task2-v0
-  humanoidmaze-giant-navigate-singletask-task3-v0
-  humanoidmaze-giant-navigate-singletask-task4-v0
-  humanoidmaze-giant-navigate-singletask-task5-v0
+  # humanoidmaze-giant-navigate-singletask-task2-v0
+  # humanoidmaze-giant-navigate-singletask-task3-v0
+  # humanoidmaze-giant-navigate-singletask-task4-v0
+  # humanoidmaze-giant-navigate-singletask-task5-v0
 )
 readonly -a methods=(ifql dsrl qam dqc rebrac fql cgq fan)
 

@@ -58,7 +58,9 @@ for seed in "${seeds[@]}"; do
         ;;
       cube-quadruple-play-singletask-task2-v0)
         discount=0.999
-        dataset_args=(--ogbench_dataset_dir="${OGBENCH_DIR}/data/cube-quadruple-play-100m-v0")
+        dataset_args=(
+          --ogbench_dataset_dir="${OGBENCH_DIR}/data/cube-quadruple-play-100m-v0"
+        )
         q_agg=min
         policy_chunk_size=3
         kappa_ds=(0.8 0.7)
@@ -73,7 +75,9 @@ for seed in "${seeds[@]}"; do
         ;;
       humanoidmaze-giant-navigate-singletask-task1-v0)
         discount=0.999
-        dataset_args=(--ogbench_dataset_dir="${OGBENCH_DIR}/data/humanoidmaze-giant-navigate-100m-v0")
+        dataset_args=(
+          --ogbench_dataset_dir="${OGBENCH_DIR}/data/humanoidmaze-giant-navigate-100m-v0"
+        )
         q_agg=mean
         policy_chunk_size=1
         kappa_ds=(0.5 0.7)
@@ -109,7 +113,9 @@ for seed in "${seeds[@]}"; do
         ;;
       puzzle-4x6-play-singletask-task2-v0)
         discount=0.999
-        dataset_args=(--ogbench_dataset_dir="${OGBENCH_DIR}/data/puzzle-4x6-play-100m-v0")
+        dataset_args=(
+          --ogbench_dataset_dir="${OGBENCH_DIR}/data/puzzle-4x6-play-100m-v0"
+        )
         q_agg=mean
         policy_chunk_size=3
         kappa_ds=(0.5 0.7)

@@ -54,7 +54,9 @@ for seed in "${seeds[@]}"; do
         ;;
       cube-quadruple-play-singletask-task2-v0)
         discount=0.999
-        dataset_args=(--ogbench_dataset_dir="${OGBENCH_DIR}/data/cube-quadruple-play-100m-v0")
+        dataset_args=(
+          --ogbench_dataset_dir="${OGBENCH_DIR}/data/cube-quadruple-play-100m-v0"
+        )
         expectile=0.9
         alpha1s=(100 30)
         alpha2s=(0 0.1)
@@ -67,7 +69,9 @@ for seed in "${seeds[@]}"; do
         ;;
       humanoidmaze-giant-navigate-singletask-task1-v0)
         discount=0.999
-        dataset_args=(--ogbench_dataset_dir="${OGBENCH_DIR}/data/humanoidmaze-giant-navigate-100m-v0")
+        dataset_args=(
+          --ogbench_dataset_dir="${OGBENCH_DIR}/data/humanoidmaze-giant-navigate-100m-v0"
+        )
         expectile=0.9
         alpha1s=(10 30)
         alpha2s=(0.1 0)
@@ -98,7 +102,9 @@ for seed in "${seeds[@]}"; do
         ;;
       puzzle-4x6-play-singletask-task2-v0)
         discount=0.999
-        dataset_args=(--ogbench_dataset_dir="${OGBENCH_DIR}/data/puzzle-4x6-play-100m-v0")
+        dataset_args=(
+          --ogbench_dataset_dir="${OGBENCH_DIR}/data/puzzle-4x6-play-100m-v0"
+        )
         expectile=0.9
         alpha1s=(100 30)
         alpha2s=(3 1)
