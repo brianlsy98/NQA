@@ -346,7 +346,7 @@ def get_config():
 
             ## DQC horizon parameters
             use_chunk_critic=True,      # Whether or not to use a separate chunked critic
-            horizon_length=10,          # Backing up value from a couple of steps in the future.
+            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
                                          #   Same as the critic chunk size if use_chunk_critic is True.
             policy_chunk_size=1,        # Policy (actor) chunk size.
 

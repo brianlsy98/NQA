@@ -26,10 +26,13 @@ def apply_bfn(sample_fn, score_fn, n):
 
 
 class QAMNQCAgent(flax.struct.PyTreeNode):
-    """QAM's adjoint-matching flow actor combined with NQA's noise-conditioned Q-chunking critic.
+    """QAM with n-step noise-conditioned Q-learning, optionally chunk-conditioned.
 
-    Ablation for the NQA paper: tests whether Q-Adjoint Matching's policy training and
-    Noise-conditioned Q-Chunking's critic training compose when swapped into each other's agent.
+    action_chunking=True: Q(s, a_0, ..., a_{H-1}, noise) (NQC).
+    action_chunking=False: Q(s, a_0, noise) (n-step NQL).
+    Both retain the H-step reward and gamma**H continuation value.
+    The actor and auxiliary Z critic use action_horizon_length independently;
+    unchunked NQL requires this policy horizon to be 1.
     """
 
     rng: Any
@@ -44,8 +47,15 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
 
     ########## Noise-conditioned Q-chunking critic ##########
 
+    @staticmethod
+    def _critic_actions(actions, config):
+        """Select critic conditioning; legacy configs default to chunking."""
+        if not config.get("action_chunking", True):
+            return actions[..., 0, :]
+        return actions.reshape(actions.shape[:-2] + (-1,))
+
     def critic_loss(self, batch, grad_params, rng):
-        batch_action_chunks = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))    # (B, action_dim * horizon_length)
+        batch_action_chunks = self._critic_actions(batch["actions"], self.config)
         batch_actions = batch["actions"][..., :self.config["action_horizon_length"], :]
         batch_actions = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))                 # (B, action_dim * action_horizon_length)
 
@@ -74,7 +84,10 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
             batch['observations'], jnp.concatenate((batch_action_chunks, n), axis=-1)
         )
         target_z = target_zs.mean(axis=0)
-        critic_z_loss = self.expectile_loss(target_z - z, target_z - z, expectile=self.config["expectile"]).mean()
+        critic_z_loss = (
+            self.expectile_loss(target_z - z, target_z - z, expectile=self.config["expectile"])
+            * batch['valid'][..., -1]
+        ).mean()
 
         total_loss = critic_loss + critic_z_loss
         return total_loss, {
@@ -279,12 +292,20 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         ex_actions,
         config,
     ):
+        horizon = config["horizon_length"]
+        policy_horizon = config["action_horizon_length"]
+        if not 1 <= policy_horizon <= horizon:
+            raise ValueError("Require 1 <= action_horizon_length <= horizon_length")
+        if not config.get("action_chunking", True) and policy_horizon != 1:
+            raise ValueError("Unchunked NQL requires action_horizon_length=1")
         rng = jax.random.PRNGKey(seed)
         rng, init_rng = jax.random.split(rng, 2)
 
         ex_times = ex_actions[..., :1]
         ob_dims = ex_observations.shape
-        action_chunks = jnp.concatenate([ex_actions] * config["horizon_length"], axis=-1)
+        action_chunks = cls._critic_actions(
+            jnp.stack([ex_actions] * config["horizon_length"], axis=-2), config
+        )
         actions = jnp.concatenate([ex_actions] * config["action_horizon_length"], axis=-1)
         action_dim = actions.shape[-1]
 
@@ -354,7 +375,8 @@ def get_config():
             tau=0.005,                # Target network update rate.
 
             ## Noise-conditioned Q-chunking hyperparameters
-            horizon_length=ml_collections.config_dict.placeholder(int), # Will be set (Q chunking length)
+            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
+            action_chunking=True,    # False: n-step NQL; True: noise-conditioned Q-chunking.
             num_qs=2,                 # Critic ensemble size
             num_zs=2,                 # Critic ensemble size
             expectile=0.9,            # Expectile for critic Z regression

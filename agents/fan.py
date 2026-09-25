@@ -326,7 +326,7 @@ def get_config():
             actor_layer_norm=False,  # Whether to use layer normalization for the actor.
             discount=0.995,    # Discount factor.
             tau=0.005,         # Target network update rate.
-            horizon_length=ml_collections.config_dict.placeholder(int),  # Q-chunking length (will be set).
+            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
             num_qs=2,          # Critic ensemble size.
             z_agg='mean',      # Aggregation method for target Z values.
             alpha1=10.0,       # Actor BC Flow Anchoring coefficient (need to be tuned for each environment).

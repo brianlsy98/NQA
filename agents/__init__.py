@@ -16,8 +16,16 @@ from agents.nqa import NQAAgent
 #### Ablation
 from agents.ablation.qam_dqc import QAMDQCAgent
 from agents.ablation.qam_nqc import QAMNQCAgent
-from agents.ablation.qam_wo_adjoints import QAMWithoutAdjointsAgent
 from agents.ablation.qaa_dqc import QAADQCAgent
+
+#### Observation 1
+from agents.observation1.qam_sde_endpoint import QAMSDEEndpointAgent
+from agents.observation1.qam_sde_qgf import QAMSDEQGFAgent
+from agents.observation1.qam_ode_endpoint import QAMODEEndpointAgent
+from agents.observation1.qam_ode_qgf import QAMODEQGFAgent
+
+#### Observation 2
+from agents.observation2.nfql import NFQLAgent
 
 agents = dict(
     ifql=IFQLAgent,
@@ -31,6 +39,10 @@ agents = dict(
     nqa=NQAAgent,
     qam_dqc=QAMDQCAgent,
     qam_nqc=QAMNQCAgent,
-    qam_wo_adjoints=QAMWithoutAdjointsAgent,
+    qam_sde_endpoint=QAMSDEEndpointAgent,
+    qam_sde_qgf=QAMSDEQGFAgent,
+    qam_ode_endpoint=QAMODEEndpointAgent,
+    qam_ode_qgf=QAMODEQGFAgent,
     qaa_dqc=QAADQCAgent,
+    nfql=NFQLAgent,
 )

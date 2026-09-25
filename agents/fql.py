@@ -317,7 +317,7 @@ def get_config():
             num_qs=2, # critic ensemble size
             flow_steps=10,  # Number of flow steps.
             normalize_q_loss=False,  # Whether to normalize the Q loss.
-            horizon_length=ml_collections.config_dict.placeholder(int), # will be set
+            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
             action_chunking=True,  # False means n-step return
             actor_type="distill-ddpg",
             actor_num_samples=32,  # for actor_type="best-of-n" only

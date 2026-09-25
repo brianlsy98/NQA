@@ -12,3 +12,4 @@ exp/
 wandb/
 etc/
 .claude/
+.git/

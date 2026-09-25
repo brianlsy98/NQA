@@ -11,7 +11,6 @@ from utils.flax_utils import ModuleDict, TrainState, nonpytree_field
 from utils.networks import ActorVectorField, Value
 
 from functools import partial
-from utils.networks import MLP, TanhNormal, LogParam
 
 class QAMAgent(flax.struct.PyTreeNode):
     """Q-learning with adjoint matching."""
@@ -107,7 +106,7 @@ class QAMAgent(flax.struct.PyTreeNode):
             batch_actions = batch["actions"][..., 0, :]
         
         batch_size, action_dim = batch_actions.shape
-        rng, x_rng, t_rng, adj_rng, edit_rng = jax.random.split(rng, 5)
+        rng, x_rng, t_rng, adj_rng = jax.random.split(rng, 4)
 
         ## BC flow-matching loss.
         x_0 = jax.random.normal(x_rng, (batch_size, action_dim))
@@ -146,63 +145,6 @@ class QAMAgent(flax.struct.PyTreeNode):
         info["adj_loss"] = adj_loss
         info.update(pre_adj_info)
         total_fast_loss += adj_loss
-
-        if self.config["fql_alpha"] > 0.:
-            edit_base_rng, edit_rng = jax.random.split(edit_rng, 2)
-            fql_noises = jax.random.normal(edit_base_rng, (batch_size, action_dim))
-            flow_actions = self.compute_flow_actions(batch["observations"], 
-                fql_noises, 
-                model="slow,fast" if self.config["residual"] else "fast")
-            
-            os_actions = self.network.select('one_step_actor')(
-                batch["observations"], fql_noises, 
-                params=grad_params)
-            fql_distill_loss = jnp.mean((flow_actions - os_actions) ** 2)
-            
-            # FQL loss.
-            os_actions = jnp.clip(os_actions, -1, 1)
-            fql_qs = self.network.select(f'critic')(batch['observations'], actions=os_actions)
-            fql_q = jnp.mean(fql_qs, axis=0)
-            fql_q_loss = -fql_q.mean()
-
-            info["fql_distill_loss"] = fql_distill_loss
-            info["fql_q_loss"] = fql_q_loss
-
-            actor_loss += fql_q_loss + fql_distill_loss * self.config["fql_alpha"]
-
-        if self.config["edit_scale"] > 0.:
-            edit_base_rng, edit_rng = jax.random.split(edit_rng, 2)
-            flow_actions = self.compute_flow_actions(batch["observations"], 
-                jax.random.normal(edit_base_rng, (batch_size, action_dim)), 
-                model="slow,fast" if self.config["residual"] else "fast")
-            
-            edit_dist = self.network.select('edit_actor')(
-                jnp.concatenate((batch["observations"], flow_actions), axis=-1), 
-                params=grad_params)
-            edit = edit_dist.sample(seed=edit_rng)
-            edit_log_probs = edit_dist.log_prob(edit)
-            
-            edited_actions = flow_actions + edit * self.config["edit_scale"]
-            
-            # Edit policy loss.
-            edited_actions = jnp.clip(edited_actions, -1, 1)
-            qs = self.network.select(f'critic')(batch['observations'], actions=edited_actions)
-            q = jnp.mean(qs, axis=0)
-            edit_q_loss = -q.mean()
-
-            edit_entropy_loss = (edit_log_probs * self.network.select('edit_alpha')()).mean()
-
-            alpha = self.network.select('edit_alpha')(params=grad_params)
-            entropy = -jax.lax.stop_gradient(edit_log_probs).mean()
-            edit_alpha_loss = (alpha * (entropy - self.config['edit_target_entropy'])).mean()
-
-            actor_loss += edit_q_loss + edit_entropy_loss + edit_alpha_loss
-
-            info["edit_q_loss"] = edit_q_loss
-            info["edit_entropy_loss"] = edit_entropy_loss
-            info["edit_alpha_loss"] = edit_alpha_loss
-            info["edit_entropy"] = entropy
-            info["edit_alpha"] = alpha
 
         return actor_loss + total_fast_loss, {'flow_loss': flow_loss, "fast_loss": total_fast_loss, **info}
 
@@ -260,8 +202,6 @@ class QAMAgent(flax.struct.PyTreeNode):
         observations,
         rng,
     ):
-        rng, edit_rng = jax.random.split(rng)
-        
         action_dim = self.config['action_dim'] * \
                         (self.config['horizon_length'] if self.config["action_chunking"] else 1)
         noises = jax.random.normal(
@@ -273,20 +213,12 @@ class QAMAgent(flax.struct.PyTreeNode):
         )
         observations = jnp.repeat(observations[..., None, :], self.config["best_of_n"], axis=-2)
 
-        if self.config["fql_alpha"] > 0.:  # if fql_alpha > 0, use the one-step policy
-            actions = self.network.select('one_step_actor')(
-                observations, noises)
-            actions = jnp.clip(actions, -1, 1)
-        else:   # otherwise use the flow policy
-            if self.config["inv_temp"] == 0.:
-                actions = self.compute_flow_actions(observations, noises, model="slow")
-            else:
-                actions = self.compute_flow_actions(observations, noises, model="slow,fast" if self.config["residual"] else "fast")
-            if self.config["edit_scale"] > 0.:  # if there is an edit policy, refine the action further
-                edit_dist = self.network.select("edit_actor")(jnp.concatenate((observations, actions), axis=-1))
-                actions = actions + edit_dist.sample(seed=edit_rng) * self.config["edit_scale"]
-            actions = jnp.clip(actions, -1, 1)
-        
+        if self.config["inv_temp"] == 0.:
+            actions = self.compute_flow_actions(observations, noises, model="slow")
+        else:
+            actions = self.compute_flow_actions(observations, noises, model="slow,fast" if self.config["residual"] else "fast")
+        actions = jnp.clip(actions, -1, 1)
+
         # best-of-n sampling
         q = self.network.select("critic")(observations, actions).mean(axis=0)
         indices = jnp.argmax(q, axis=-1)
@@ -338,9 +270,6 @@ class QAMAgent(flax.struct.PyTreeNode):
             full_actions = ex_actions
         full_action_dim = full_actions.shape[-1]
 
-        if config['edit_target_entropy'] is None:
-            config['edit_target_entropy'] = -config['edit_target_entropy_multiplier'] * full_action_dim
-
         critic_def = Value(
             hidden_dims=config['value_hidden_dims'],
             layer_norm=config['value_layer_norm'],
@@ -361,23 +290,6 @@ class QAMAgent(flax.struct.PyTreeNode):
             target_actor_slow=(copy.deepcopy(actor_def), (ex_observations, full_actions, ex_times)),
         )
 
-        assert (config["fql_alpha"] * config["edit_scale"] == 0.), "Only one of fql_alpha and edit_scale can be non-zero."
-        
-        if config["fql_alpha"] > 0.:
-            network_info.update(dict(
-                one_step_actor=(copy.deepcopy(actor_def), (ex_observations, full_actions, None)),
-            ))
-
-        if config["edit_scale"] > 0.:
-            edit_actor_base_cls = partial(MLP, hidden_dims=config["actor_hidden_dims"], activate_final=True)
-            edit_actor_def = TanhNormal(edit_actor_base_cls, full_action_dim)
-            alpha_def = LogParam()
-
-            network_info.update(dict(
-                edit_actor=(edit_actor_def, jnp.concatenate((ex_observations, full_actions), axis=-1)),
-                edit_alpha=(alpha_def, ()),
-            ))
-        
         networks = {k: v[0] for k, v in network_info.items()}
         network_args = {k: v[1] for k, v in network_info.items()}
 
@@ -416,7 +328,7 @@ def get_config():
             value_layer_norm=True,
             
             ## Q-chunking hyperparameters
-            horizon_length=ml_collections.config_dict.placeholder(int), # Will be set
+            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
             action_chunking=True,                                       # Use Q-chunking
             
             ## RL hyperparameters
@@ -430,8 +342,6 @@ def get_config():
             
             ## Main hyperparameter(s)
             inv_temp=0.3,   # Inverse temperature that controls the influence of Q for QAM
-            fql_alpha=0.,   # If > 0 train a one-step policy that is distilled from the QAM flow policy while maximizing Q
-            edit_scale=0.,  # If > 0 train an edit policy that refines the output of the QAM flow policy to maximize Q
             
             ## Other variants/hyperparamter(s)
             target_actor=True,
@@ -439,8 +349,6 @@ def get_config():
             clip_adj=True,
             clip_grad=True,
             use_target_grad=True,
-            edit_target_entropy=ml_collections.config_dict.placeholder(float),  # Target entropy for edit policy (None for automatic tuning).
-            edit_target_entropy_multiplier=0.5,  # Multiplier to dim(A) for target entropy (for edit policy).
         )
     )
     return config

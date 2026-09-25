@@ -1,11 +1,6 @@
 <div align="center" style="color-scheme: light dark; padding: 28px 20px; margin: 32px 0 24px;">
   <h1 style="color: light-dark(#404230, #d9d0c7); margin: 0 0 8px;">Noise-conditioned Q-Adjoint Anchoring</h1>
   <p style="color: light-dark(#5e6049, #aca795); margin: 0 0 18px;"><strong style="color: light-dark(#404230, #d9d0c7);">Preliminaries:</strong> <a href="https://arxiv.org/abs/2601.14234">Q-Adjoint Matching</a>, <a href="https://arxiv.org/abs/2605.01663">Flow Anchoring</a>, <a href="https://arxiv.org/abs/2512.10926">Decoupled Q-Chunking</a>, <a href="https://arxiv.org/abs/2605.01663">Noise-conditioned Q-Learning</a></p>
-  <p>
-    <a href="https://arxiv.org/pdf/2601.14234"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Paper-d9d0c7?style=for-the-badge&amp;logo=arxiv&amp;logoColor=404230"><img alt="Paper" src="https://img.shields.io/badge/Paper-5e6049?style=for-the-badge&amp;logo=arxiv&amp;logoColor=d9d0c7"></picture></a>
-    &nbsp;
-    <a href="https://brianlsy98.github.io/nqa"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Website-aca795?style=for-the-badge&amp;logo=githubpages&amp;logoColor=404230"><img alt="Website" src="https://img.shields.io/badge/Website-7c7e62?style=for-the-badge&amp;logo=githubpages&amp;logoColor=d9d0c7"></picture></a>
-  </p>
   <p aria-label="NQA color palette">
     <img alt="#d9d0c7" src="https://img.shields.io/badge/%20-d9d0c7?style=flat-square" width="52" height="8">
     <img alt="#aca795" src="https://img.shields.io/badge/%20-aca795?style=flat-square" width="52" height="8">

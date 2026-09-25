@@ -290,7 +290,7 @@ def get_config():
             tau=0.005,                # Target network update rate.
             
             ## Noise-conditioned Q-chunking hyperparameters
-            horizon_length=ml_collections.config_dict.placeholder(int), # Will be set (Q chunking length)
+            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
             num_qs=2,                 # Critic ensemble size
             num_zs=2,                 # Critic ensemble size
             expectile=0.9,            # Expectile for critic Z regression

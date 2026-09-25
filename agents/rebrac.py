@@ -225,7 +225,7 @@ def get_config():
             value_layer_norm=True,
             
             ## Q-chunking hyperparameters
-            horizon_length=ml_collections.config_dict.placeholder(int), # Will be set
+            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
             action_chunking=True,                                       # Use Q-chunking
             
             ## RL hyperparameters
