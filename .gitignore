@@ -11,5 +11,6 @@ dist/
 exp/
 wandb/
 etc/
+plot/
 .claude/
 .git/

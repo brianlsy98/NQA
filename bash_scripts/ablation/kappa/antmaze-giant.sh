@@ -6,7 +6,7 @@ readonly env_name=antmaze-giant-navigate-singletask-task1-v0
 readonly run_group=nqa_kappa
 readonly -a seeds=(0 1 2 3)
 readonly -a expectiles=(0.5 0.7 0.9 0.95 0.99)
-readonly action_horizon_length=1
+readonly policy_execution_horizon=1
 readonly inv_temp=3
 readonly tr_bound=-1
 readonly discount=0.995
@@ -21,7 +21,7 @@ for seed in "${seeds[@]}"; do
       --seed="${seed}" \
       --env_name="${env_name}" \
       --agent=agents/nqa.py \
-      --agent.action_horizon_length="${action_horizon_length}" \
+      --agent.policy_execution_horizon="${policy_execution_horizon}" \
       --agent.inv_temp="${inv_temp}" \
       --agent.tr_bound="${tr_bound}" \
       --agent.expectile="${expectile}" \

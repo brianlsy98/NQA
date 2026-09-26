@@ -120,7 +120,7 @@ def main(_):
 
     # The saved config records the flat per-step dims, which is what create() expects.
     ob_dim = int(np.prod(config['ob_dims']))
-    step_action_dim = config['action_dim'] // config['action_horizon_length']
+    step_action_dim = config['action_dim'] // config['policy_execution_horizon']
     ex_observations = np.zeros((ob_dim,), dtype=np.float32)
     ex_actions = np.zeros((step_action_dim,), dtype=np.float32)
 

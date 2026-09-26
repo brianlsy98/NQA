@@ -1,3 +1,15 @@
+"""ReBRAC with behavior-regularized policy learning.
+
+Critic learning: Expected-return Q-learning with target-policy noise and a horizon_length-step
+    backup.
+Policy learning: Q maximization with normalized values and behavior-cloning regularization.
+Horizons: action_chunking selects full-horizon actions or one action; the TD backup still spans
+    horizon_length transitions.
+Action sampling: Use the actor mode with configured clipped Gaussian noise; no best-of-N
+    selection.
+Implementation: Standalone agent with local loss, update, sampling, and initialization methods.
+"""
+
 import copy
 from functools import partial
 from typing import Any
@@ -11,17 +23,22 @@ import optax
 from utils.flax_utils import ModuleDict, TrainState, nonpytree_field
 from utils.networks import Actor, Value
 
+
 class ReBRACAgent(flax.struct.PyTreeNode):
     """Revisited behavior-regularized actor-critic (ReBRAC) agent.
 
     ReBRAC is a variant of TD3+BC with layer normalization and separate actor and critic penalization.
     """
 
+    # Agent state.
     rng: Any
     network: Any
     config: Any = nonpytree_field()
 
+    # Critic learning.
+
     def critic_loss(self, batch, grad_params, rng):
+        """Compute the critic learning loss and diagnostics."""
         if self.config["action_chunking"]:
             batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
         else:
@@ -53,11 +70,14 @@ class ReBRACAgent(flax.struct.PyTreeNode):
             'q_min': q.min(),
         }
 
+    # Policy learning.
+
     def actor_loss(self, batch, grad_params, rng):
+        """Compute the policy learning loss and diagnostics."""
         if self.config["action_chunking"]:
             batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
         else:
-            batch_actions = batch["actions"][..., 0, :] # take the first action
+            batch_actions = batch["actions"][..., 0, :]  # take the first action
 
         dist = self.network.select('actor')(batch['observations'], params=grad_params)
         actions = dist.mode()
@@ -85,8 +105,11 @@ class ReBRACAgent(flax.struct.PyTreeNode):
             'mse': mse.mean(),
         }
 
+    # Optimization.
+
     @partial(jax.jit, static_argnames=('full_update',))
     def total_loss(self, batch, grad_params, full_update=True, rng=None):
+        """Combine the enabled critic and policy losses with logging metrics."""
         info = {}
         rng = rng if rng is not None else self.rng
 
@@ -109,6 +132,7 @@ class ReBRACAgent(flax.struct.PyTreeNode):
         return loss, info
 
     def target_update(self, network, module_name):
+        """Update the selected target network using Polyak averaging."""
         new_target_params = jax.tree_util.tree_map(
             lambda p, tp: p * self.config['tau'] + tp * (1 - self.config['tau']),
             self.network.params[f'modules_{module_name}'],
@@ -118,6 +142,7 @@ class ReBRACAgent(flax.struct.PyTreeNode):
 
     @staticmethod
     def _update(agent, batch, full_update=False):
+        """Apply one optimization step and update target networks."""
         new_rng, rng = jax.random.split(agent.rng)
 
         def loss_fn(grad_params):
@@ -131,12 +156,16 @@ class ReBRACAgent(flax.struct.PyTreeNode):
 
     @partial(jax.jit, static_argnames="full_update")
     def update(self, batch, full_update=False):
+        """Update the agent from one training batch."""
         return self._update(self, batch, full_update=full_update)
-    
+
     @partial(jax.jit, static_argnames="full_update")
     def batch_update(self, batch, full_update=False):
+        """Update the agent over a sequence of batches and average metrics."""
         agent, infos = jax.lax.scan(partial(self._update, full_update=full_update), self, batch)
         return agent, jax.tree_util.tree_map(lambda x: x.mean(), infos)
+
+    # Action sampling.
 
     @jax.jit
     def sample_actions(
@@ -144,6 +173,7 @@ class ReBRACAgent(flax.struct.PyTreeNode):
         observations,
         rng=None,
     ):
+        """Return actions using the configured policy and candidate-selection rule."""
         dist = self.network.select('actor')(observations)
         actions = dist.mode()
         noise = jnp.clip(
@@ -154,6 +184,8 @@ class ReBRACAgent(flax.struct.PyTreeNode):
         actions = jnp.clip(actions + noise, -1, 1)
         return actions
 
+    # Initialization.
+
     @classmethod
     def create(
         cls,
@@ -162,6 +194,7 @@ class ReBRACAgent(flax.struct.PyTreeNode):
         ex_actions,
         config,
     ):
+        """Create networks, optimizer state, and the agent configuration."""
         rng = jax.random.PRNGKey(seed)
         rng, init_rng = jax.random.split(rng, 2)
 
@@ -209,39 +242,42 @@ class ReBRACAgent(flax.struct.PyTreeNode):
 
         return cls(rng, network=network, config=flax.core.FrozenDict(**config))
 
+
+# Configuration.
+
 def get_config():
     config = ml_collections.ConfigDict(
         dict(
-            agent_name='rebrac',  # Agent name.
-            ob_dims=ml_collections.config_dict.placeholder(list),   # Observation dimensions (will be set automatically).
-            action_dim=ml_collections.config_dict.placeholder(int), # Action dimension (will be set automatically).
-            
-            ## Common hyperparamters
-            lr=3e-4,  # Learning rate.
-            batch_size=256,  # Batch size.
-            actor_hidden_dims=(512, 512, 512, 512),  # Actor network hidden dimensions.
-            actor_layer_norm=False,
-            value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
-            value_layer_norm=True,
-            
-            ## Q-chunking hyperparameters
-            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
-            action_chunking=True,                                       # Use Q-chunking
-            
-            ## RL hyperparameters
-            num_qs=2,        # Critic ensemble size
+            agent_name='rebrac',  # Agent registry name.
+            ob_dims=ml_collections.config_dict.placeholder(list),  # Observation shape; inferred during creation.
+            action_dim=ml_collections.config_dict.placeholder(int),  # Action dimension; inferred during creation.
 
-            discount=0.99,  # Discount factor.
-            tau=0.005,      # Target network update rate.
-            
-            ## Main hyperparameter(s)
+            # Common hyperparamters
+            lr=3e-4,  # Learning rate.
+            batch_size=256,  # Training batch size.
+            actor_hidden_dims=(512, 512, 512, 512),  # Policy network hidden dimensions.
+            actor_layer_norm=False,  # Whether to use layer normalization in the policy.
+            value_hidden_dims=(512, 512, 512, 512),  # Critic network hidden dimensions.
+            value_layer_norm=True,  # Whether to use layer normalization in the critic.
+
+            # Q-chunking hyperparameters
+            horizon_length=5,  # Critic backup horizon; overridden by main.py.
+            action_chunking=True,  # Use action chunks rather than single-action conditioning.
+
+            # RL hyperparameters
+            num_qs=2,  # Number of Q-critic ensemble members.
+
+            discount=0.99,  # Reward discount factor.
+            tau=0.005,  # Target-network update rate.
+
+            # Main hyperparameter(s)
             actor_noise=0.2,  # Actor noise scale.
             alpha_actor=0.0,  # Actor BC coefficient.
-            
-            ## Other hyperparameter(s)
-            actor_freq=2,           # Actor update frequency.
-            actor_fc_scale=0.01,    # Final layer initialization scale for actor.
-            actor_noise_clip=0.5,   # Actor noise clipping threshold.
+
+            # Other hyperparameter(s)
+            actor_freq=2,  # Actor update frequency.
+            actor_fc_scale=0.01,  # Final layer initialization scale for actor.
+            actor_noise_clip=0.5,  # Actor noise clipping threshold.
         )
     )
     return config

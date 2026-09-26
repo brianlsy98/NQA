@@ -8,7 +8,7 @@ readonly -a env_names=(
   puzzle-4x4-play-singletask-task4-v0
 )
 readonly run_group=fql_vs_critic_variants
-readonly -a seeds=(0)
+readonly -a seeds=(0 1 2 3)
 readonly -a arms=(fql_td1 fql_td5 nfql_td1 nfql_td5 nfql_qc5)
 readonly discount=0.995
 

@@ -27,7 +27,7 @@ flags.DEFINE_integer('online_steps', 500000, 'Number of online steps.')
 flags.DEFINE_integer('buffer_size', 1000000, 'Replay buffer size.')
 flags.DEFINE_integer('log_interval', 5000, 'Logging interval.')
 flags.DEFINE_integer('eval_interval', 50000, 'Evaluation interval.')
-flags.DEFINE_integer('save_interval', 50000, 'Save interval.') # for the offline stage only.
+flags.DEFINE_integer('save_interval', 50000, 'Save interval.')  # for the offline stage only.
 flags.DEFINE_integer('online_save_interval', 0, 'Save interval for the online stage (0 = never). The final online step is always saved when this is positive.')
 flags.DEFINE_integer('start_training', 5000, 'when does training start')
 
@@ -203,7 +203,7 @@ def main(_):
         load_stage = None
         load_step = None
 
-    if not success: # if failed to load, start over
+    if not success:  # if failed to load, start over
         print("failed to load prev run")
         os.makedirs(FLAGS.save_dir, exist_ok=True)
         flag_dict = get_flag_dict()
@@ -283,7 +283,7 @@ def main(_):
 
     # Online RL
     update_info = {}
-    action_queue = [] # for action chunking
+    action_queue = []  # for action chunking
     ob, _ = env.reset()
 
     for i in tqdm.tqdm(range(1, FLAGS.online_steps + 1)):
@@ -329,7 +329,7 @@ def main(_):
         # logging useful metrics from info dict
         env_info = {}
         for key, value in info.items():
-            if key.startswith("distance"): # for cubes
+            if key.startswith("distance"):  # for cubes
                 env_info[key] = value
         # always log this at every step
         logger.log(env_info, "env", step=log_step)

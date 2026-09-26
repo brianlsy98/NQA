@@ -131,8 +131,8 @@ class Normal(nn.Module):
     action_dim: int
     log_std_min: Optional[float] = -20
     log_std_max: Optional[float] = 2
-    learnable_log_std_multiplier: Optional[float] = None   # learnable log_std multiplier
-    learnable_log_std_offset: Optional[float] = None       # learnable log_std offset
+    learnable_log_std_multiplier: Optional[float] = None  # learnable log_std multiplier
+    learnable_log_std_offset: Optional[float] = None  # learnable log_std offset
     state_dependent_std: bool = True
     squash_tanh: bool = False
     fixed_log_std: Optional[float] = None

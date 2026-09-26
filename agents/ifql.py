@@ -1,3 +1,15 @@
+"""Implicit Flow Q-Learning (IFQL).
+
+Critic learning: Expected-return Q-learning bootstrapped from an expectile value function.
+Policy learning: Behavioral flow matching; policy improvement is performed by candidate
+    selection.
+Horizons: action_chunking selects full-horizon actions or one action; the TD backup still spans
+    horizon_length transitions.
+Action sampling: Integrate flow_steps steps for best_of_n candidates and select the highest
+    mean Q.
+Implementation: Standalone agent with local loss, update, sampling, and initialization methods.
+"""
+
 import copy
 from typing import Any
 
@@ -14,9 +26,12 @@ from utils.networks import ActorVectorField, Value
 class IFQLAgent(flax.struct.PyTreeNode):
     """Implicit Flow Q-Learning (IFQL) agent with Q-chunking."""
 
+    # Agent state.
     rng: Any
     network: Any
     config: Any = nonpytree_field()
+
+    # Loss helpers.
 
     @staticmethod
     def expectile_loss(adv, diff, expectile):
@@ -24,13 +39,15 @@ class IFQLAgent(flax.struct.PyTreeNode):
         weight = jnp.where(adv >= 0, expectile, (1 - expectile))
         return weight * (diff**2)
 
+    # Critic learning.
+
     def value_loss(self, batch, grad_params):
-        """Compute the IFQL value loss."""
+        """Compute the auxiliary value learning loss and diagnostics."""
         if self.config["action_chunking"]:
             batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
         else:
             batch_actions = batch["actions"][..., 0, :]
-        
+
         qs = self.network.select('target_critic')(batch['observations'], actions=batch_actions)
         q = qs.mean(axis=0)
         v = self.network.select('value')(batch['observations'], params=grad_params)
@@ -44,12 +61,12 @@ class IFQLAgent(flax.struct.PyTreeNode):
         }
 
     def critic_loss(self, batch, grad_params):
-        """Compute the IFQL critic loss."""
+        """Compute the critic learning loss and diagnostics."""
         if self.config["action_chunking"]:
             batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
         else:
             batch_actions = batch["actions"][..., 0, :]
-        
+
         next_v = self.network.select('value')(batch['next_observations'][..., -1, :])
         q = batch['rewards'][..., -1] + \
             (self.config['discount'] ** self.config["horizon_length"]) * batch['masks'][..., -1] * next_v
@@ -63,8 +80,10 @@ class IFQLAgent(flax.struct.PyTreeNode):
             'q_min': q.min(),
         }
 
+    # Policy learning.
+
     def actor_loss(self, batch, grad_params, rng=None):
-        """Compute the flow-matching actor loss."""
+        """Compute the policy learning loss and diagnostics."""
         if self.config["action_chunking"]:
             batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
         else:
@@ -85,9 +104,11 @@ class IFQLAgent(flax.struct.PyTreeNode):
             'actor_loss': actor_loss,
         }
 
+    # Optimization.
+
     @jax.jit
     def total_loss(self, batch, grad_params, rng=None):
-        """Compute the total loss."""
+        """Combine the enabled critic and policy losses with logging metrics."""
         info = {}
         rng = rng if rng is not None else self.rng
 
@@ -108,7 +129,7 @@ class IFQLAgent(flax.struct.PyTreeNode):
         return loss, info
 
     def target_update(self, network, module_name):
-        """Update the target network."""
+        """Update the selected target network using Polyak averaging."""
         new_target_params = jax.tree_util.tree_map(
             lambda p, tp: p * self.config['tau'] + tp * (1 - self.config['tau']),
             self.network.params[f'modules_{module_name}'],
@@ -118,7 +139,7 @@ class IFQLAgent(flax.struct.PyTreeNode):
 
     @staticmethod
     def _update(agent, batch):
-        """Update the agent and return a new agent with information dictionary."""
+        """Apply one optimization step and update target networks."""
         new_rng, rng = jax.random.split(agent.rng)
 
         def loss_fn(grad_params):
@@ -130,13 +151,16 @@ class IFQLAgent(flax.struct.PyTreeNode):
 
     @jax.jit
     def update(self, batch):
+        """Update the agent from one training batch."""
         return self._update(self, batch)
-    
+
     @jax.jit
     def batch_update(self, batch):
-        """Update the agent with a batch of batches."""
+        """Update the agent over a sequence of batches and average metrics."""
         agent, infos = jax.lax.scan(self._update, self, batch)
         return agent, jax.tree_util.tree_map(lambda x: x.mean(), infos)
+
+    # Action sampling.
 
     @jax.jit
     def sample_actions(
@@ -144,7 +168,7 @@ class IFQLAgent(flax.struct.PyTreeNode):
         observations,
         rng,
     ):
-        """Sample actions using best-of-N flow samples."""
+        """Return actions using the configured policy and candidate-selection rule."""
         action_dim = self.config['action_dim'] * (
             self.config['horizon_length'] if self.config['action_chunking'] else 1
         )
@@ -152,15 +176,15 @@ class IFQLAgent(flax.struct.PyTreeNode):
             rng,
             (
                 *observations.shape[:-len(self.config['ob_dims'])],
-                self.config['num_samples'],
+                self.config['best_of_n'],
                 action_dim,
             ),
         )
         n_observations = jnp.repeat(
-            observations[..., None, :], self.config['num_samples'], axis=-2
+            observations[..., None, :], self.config['best_of_n'], axis=-2
         )
         for i in range(self.config['flow_steps']):
-            t = jnp.full((*observations.shape[:-1], self.config['num_samples'], 1), i / self.config['flow_steps'])
+            t = jnp.full((*observations.shape[:-1], self.config['best_of_n'], 1), i / self.config['flow_steps'])
             vels = self.network.select('actor_flow')(n_observations, actions, t, is_encoded=True)
             actions = actions + vels / self.config['flow_steps']
         actions = jnp.clip(actions, -1, 1)
@@ -172,9 +196,11 @@ class IFQLAgent(flax.struct.PyTreeNode):
         indices = indices.reshape(-1)
         batch_size = len(indices)
         actions = jnp.reshape(
-            actions, (-1, self.config['num_samples'], action_dim)
+            actions, (-1, self.config['best_of_n'], action_dim)
         )[jnp.arange(batch_size), indices, :].reshape(batch_shape + (action_dim,))
         return actions
+
+    # Initialization.
 
     @classmethod
     def create(
@@ -198,7 +224,7 @@ class IFQLAgent(flax.struct.PyTreeNode):
         ex_times = ex_actions[..., :1]
         ob_dims = ex_observations.shape
         action_dim = ex_actions.shape[-1]
-        
+
         if config["action_chunking"]:
             full_actions = jnp.concatenate([ex_actions] * config["horizon_length"], axis=-1)
         else:
@@ -243,37 +269,39 @@ class IFQLAgent(flax.struct.PyTreeNode):
         return cls(rng, network=network, config=flax.core.FrozenDict(**config))
 
 
+# Configuration.
+
 def get_config():
     config = ml_collections.ConfigDict(
         dict(
-            agent_name='ifql',  # Agent name.
-            ob_dims=ml_collections.config_dict.placeholder(list),   # Observation dimensions (will be set automatically).
-            action_dim=ml_collections.config_dict.placeholder(int), # Action dimension (will be set automatically).
-            
-            ## Common hyperparamters
-            lr=3e-4,  # Learning rate.
-            batch_size=256,  # Batch size.
-            actor_hidden_dims=(512, 512, 512, 512),  # Actor network hidden dimensions.
-            actor_layer_norm=False,
-            value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
-            value_layer_norm=True,
-            
-            ## Q-chunking hyperparameters
-            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
-            action_chunking=True,                                       # Use Q-chunking or just n-step return
-            
-            ## RL hyperparameters
-            num_qs=2,        # Critic ensemble size
+            agent_name='ifql',  # Agent registry name.
+            ob_dims=ml_collections.config_dict.placeholder(list),  # Observation shape; inferred during creation.
+            action_dim=ml_collections.config_dict.placeholder(int),  # Action dimension; inferred during creation.
 
-            discount=0.99,  # Discount factor.
-            tau=0.005,      # Target network update rate.
-            flow_steps=10,  # Number of flow steps.
-            
-            ## Main hyperparameter(s)
-            kappa=0.9,      # (key parameter to tune) IQL expectile.
-            
-            ## Other hyperparameter(s)
-            num_samples=32, # Number of action samples for rejection sampling.
+            # Common hyperparamters
+            lr=3e-4,  # Learning rate.
+            batch_size=256,  # Training batch size.
+            actor_hidden_dims=(512, 512, 512, 512),  # Policy network hidden dimensions.
+            actor_layer_norm=False,  # Whether to use layer normalization in the policy.
+            value_hidden_dims=(512, 512, 512, 512),  # Critic network hidden dimensions.
+            value_layer_norm=True,  # Whether to use layer normalization in the critic.
+
+            # Q-chunking hyperparameters
+            horizon_length=5,  # Critic backup horizon; overridden by main.py.
+            action_chunking=True,  # Use action chunks rather than single-action conditioning.
+
+            # RL hyperparameters
+            num_qs=2,  # Number of Q-critic ensemble members.
+
+            discount=0.99,  # Reward discount factor.
+            tau=0.005,  # Target-network update rate.
+            flow_steps=10,  # Flow-integration or backward-adjoint steps; see the policy overview.
+
+            # Main hyperparameter(s)
+            kappa=0.9,  # (key parameter to tune) IQL expectile.
+
+            # Other hyperparameter(s)
+            best_of_n=32,  # Number of action samples for rejection sampling.
         )
     )
     return config

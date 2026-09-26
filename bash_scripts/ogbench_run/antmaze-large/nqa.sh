@@ -14,7 +14,7 @@ for seed in 0 1 2; do
       --env_name=${env_name} \
       --agent=agents/nqa.py \
       --agent.discount=0.995 \
-      --agent.action_horizon_length=1 \
+      --agent.policy_execution_horizon=1 \
       --agent.inv_temp=1 \
       --agent.tr_bound=3 \
       --agent.expectile=0.9 \

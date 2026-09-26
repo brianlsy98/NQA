@@ -20,7 +20,7 @@ for seed in "${seeds[@]}"; do
         ifql)
           method_args=(
             --agent=agents/ifql.py
-            --agent.num_samples=32
+            --agent.best_of_n=32
             --agent.kappa=0.9
             --agent.num_qs=2
           )
@@ -51,7 +51,7 @@ for seed in "${seeds[@]}"; do
             --agent.kappa_b=0.5
             --agent.use_chunk_critic=True
             --agent.best_of_n=32
-            --agent.policy_chunk_size=1
+            --agent.policy_execution_horizon=1
           )
           ;;
         rebrac)
@@ -77,7 +77,7 @@ for seed in "${seeds[@]}"; do
             --agent.step_alpha=10
             --agent.beta=0.01
             --agent.anchor_expectile=0.7
-            --agent.action_horizon_length=1
+            --agent.policy_execution_horizon=1
           )
           ;;
         fan)

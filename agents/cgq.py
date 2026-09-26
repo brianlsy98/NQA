@@ -1,3 +1,13 @@
+"""Chunk-guided policy learning (CGQ).
+
+Critic learning: A chunk critic and a shorter-horizon step critic with chunk-value anchoring.
+Policy learning: Separate chunk and step BC flows, with one-step distillation and Q improvement.
+Horizons: horizon_length controls chunk learning; policy_execution_horizon controls the step
+    critic and executed policy prefix.
+Action sampling: Draw directly from the distilled one-step chunk and step policies.
+Implementation: Standalone agent with local loss, update, sampling, and initialization methods.
+"""
+
 import copy
 from typing import Any
 
@@ -10,26 +20,31 @@ import optax
 from utils.flax_utils import ModuleDict, TrainState, nonpytree_field
 from utils.networks import ActorVectorField, Value
 
+
 class CGQAgent(flax.struct.PyTreeNode):
 
-
+    # Agent state.
     rng: Any
     network: Any
-    config: Any = nonpytree_field() 
+    config: Any = nonpytree_field()
+
+    # Loss helpers.
 
     @staticmethod
     def expectile_loss(adv, diff, expectile):
         weight = jnp.where(adv >= 0, expectile, (1 - expectile))
         return weight * (diff**2)
 
+    # Critic learning.
+
     def chunk_critic_loss(self, batch, grad_params, rng):
-        """Compute the FQL critic loss."""
+        """Compute the chunk-critic learning loss and diagnostics."""
 
         if self.config["action_chunking"]:
             batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
         else:
-            batch_actions = batch["actions"][..., 0, :] # take the first action
-        
+            batch_actions = batch["actions"][..., 0, :]  # take the first action
+
         # TD loss
         rng, sample_rng = jax.random.split(rng)
         next_actions = self.sample_chunk_actions(batch['next_observations'][..., -1, :], rng=sample_rng)
@@ -39,12 +54,12 @@ class CGQAgent(flax.struct.PyTreeNode):
             next_q = next_qs.min(axis=0)
         else:
             next_q = next_qs.mean(axis=0)
-        
+
         target_q = batch['rewards'][..., -1] + \
             (self.config['discount'] ** self.config["horizon_length"]) * batch['masks'][..., -1] * next_q
 
         q = self.network.select('chunk_critic')(batch['observations'], actions=batch_actions, params=grad_params)
-        
+
         critic_loss = (jnp.square(q - target_q) * batch['valid'][..., -1]).mean()
 
         return critic_loss, {
@@ -54,12 +69,14 @@ class CGQAgent(flax.struct.PyTreeNode):
             'q_min': q.min(),
         }
 
+    # Policy learning.
+
     def chunk_actor_loss(self, batch, grad_params, rng):
-        """Compute the FQL actor loss."""
+        """Compute the chunk-policy learning loss and diagnostics."""
         if self.config["action_chunking"]:
             batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))  # fold in horizon_length together with action_dim
         else:
-            batch_actions = batch["actions"][..., 0, :] # take the first one
+            batch_actions = batch["actions"][..., 0, :]  # take the first one
         batch_size, action_dim = batch_actions.shape
         rng, x_rng, t_rng = jax.random.split(rng, 3)
 
@@ -76,34 +93,30 @@ class CGQAgent(flax.struct.PyTreeNode):
         if self.config["action_chunking"]:
             bc_flow_loss = jnp.mean(
                 jnp.reshape(
-                    (pred - vel) ** 2, 
-                    (batch_size, self.config["horizon_length"], self.config["action_dim"]) 
+                    (pred - vel) ** 2,
+                    (batch_size, self.config["horizon_length"], self.config["action_dim"])
                 ) * batch["valid"][..., None]
             )
         else:
             bc_flow_loss = jnp.mean(jnp.square(pred - vel))
 
-        if self.config["chunk_actor_type"] == "distill-ddpg":
-            # Distillation loss.
-            rng, noise_rng = jax.random.split(rng)
-            noises = jax.random.normal(noise_rng, (batch_size, action_dim))
-            target_flow_actions = self.compute_chunk_flow_actions(batch['observations'], noises=noises)
-            actor_actions = self.network.select('chunk_actor_onestep_flow')(batch['observations'], noises, params=grad_params)
-            distill_loss = jnp.mean((actor_actions - target_flow_actions) ** 2)
-            
-            # Q loss.
-            actor_actions = jnp.clip(actor_actions, -1, 1)
+        # Distillation loss.
+        rng, noise_rng = jax.random.split(rng)
+        noises = jax.random.normal(noise_rng, (batch_size, action_dim))
+        target_flow_actions = self.compute_chunk_flow_actions(batch['observations'], noises=noises)
+        actor_actions = self.network.select('chunk_actor_onestep_flow')(batch['observations'], noises, params=grad_params)
+        distill_loss = jnp.mean((actor_actions - target_flow_actions) ** 2)
 
-            qs = self.network.select(f'chunk_critic')(batch['observations'], actions=actor_actions)
-            q = jnp.mean(qs, axis=0)
-            q_loss = -q.mean()
+        # Q loss.
+        actor_actions = jnp.clip(actor_actions, -1, 1)
 
-            if self.config['normalize_q_loss']:
-                lam = jax.lax.stop_gradient(1 / jnp.abs(q).mean())
-                q_loss = lam * q_loss
-        else:
-            distill_loss = jnp.zeros(())
-            q_loss = jnp.zeros(())
+        qs = self.network.select(f'chunk_critic')(batch['observations'], actions=actor_actions)
+        q = jnp.mean(qs, axis=0)
+        q_loss = -q.mean()
+
+        if self.config['normalize_q_loss']:
+            lam = jax.lax.stop_gradient(1 / jnp.abs(q).mean())
+            q_loss = lam * q_loss
 
         # Total loss.
         actor_loss = bc_flow_loss + self.config['alpha'] * distill_loss + q_loss
@@ -115,12 +128,12 @@ class CGQAgent(flax.struct.PyTreeNode):
             'q_loss': q_loss,
         }
 
+    # Critic learning.
+
     def step_critic_loss(self, batch, grad_params, rng):
-        """
-        SHARSA + Expectile Loss from chunking critic
-        """
+        """Compute the step-critic TD and chunk-anchoring losses."""
         rng, sample_rng = jax.random.split(rng)
-        action_horizon = self.config['action_horizon_length']
+        action_horizon = self.config['policy_execution_horizon']
         next_obs = batch['next_observations'][..., action_horizon - 1, :]
         batch_rewards = batch['rewards'][..., action_horizon - 1]
         batch_masks = batch['masks'][..., action_horizon - 1]
@@ -128,7 +141,7 @@ class CGQAgent(flax.struct.PyTreeNode):
             batch['actions'][..., :action_horizon, :],
             (batch['actions'].shape[0], -1),
         )
-            
+
         if self.config["step_critic_type"] == "SARSA":
             next_actions = jnp.reshape(
                 batch['actions'][..., action_horizon:2 * action_horizon, :],
@@ -144,16 +157,16 @@ class CGQAgent(flax.struct.PyTreeNode):
         else:
             next_q = next_qs.mean(axis=0)
         target_q = batch_rewards + (self.config['discount'] ** action_horizon) * batch_masks * next_q
-        
+
         q = self.network.select('step_critic')(batch['observations'], actions=actions, params=grad_params)
         td_loss = jnp.mean(jnp.square(q - target_q))
-        
-        ### Anchor Loss
+
+        # Anchor Loss
         batch_actions = jnp.reshape(batch['actions'], (batch['actions'].shape[0], -1))
         ac_values = self.network.select('chunk_critic')(batch['observations'], actions=batch_actions)
-        
+
         diff = ac_values - q
-        
+
         anchor_loss = (
             self.expectile_loss(diff, diff, self.config['anchor_expectile'])
             * batch['valid'][..., action_horizon - 1]
@@ -169,25 +182,27 @@ class CGQAgent(flax.struct.PyTreeNode):
             'q_min': q.min(),
         }
 
+    # Policy learning.
+
     def step_actor_loss(self, batch, grad_params, rng):
-        """ Compute the FQL actor loss. """
-        action_horizon = self.config['action_horizon_length']
+        """Compute the step-policy learning loss and diagnostics."""
+        action_horizon = self.config['policy_execution_horizon']
         batch_actions = jnp.reshape(
             batch['actions'][..., :action_horizon, :],
             (batch['actions'].shape[0], -1),
         )
         batch_size, action_dim = batch_actions.shape
         rng, x_rng, t_rng = jax.random.split(rng, 3)
-        
+
         # BC flow loss.
         x_0 = jax.random.normal(x_rng,  (batch_size, action_dim))
         x_1 = batch_actions
         t = jax.random.uniform(t_rng, (batch_size, 1))
         x_t = (1 - t) * x_0 + t * x_1
         vel = x_1 - x_0
-        
+
         pred = self.network.select('step_actor_bc_flow')(batch['observations'], x_t, t, params=grad_params)
-        
+
         bc_flow_loss = jnp.mean(
             jnp.reshape(
                 (pred - vel) ** 2,
@@ -195,30 +210,26 @@ class CGQAgent(flax.struct.PyTreeNode):
             )
             * batch['valid'][..., :action_horizon, None]
         )
-        
-        # Distillation loss.
-        if self.config["actor_type"] == "distill-ddpg":
-            rng, noise_rng = jax.random.split(rng)
-            noises = jax.random.normal(noise_rng, (batch_size, action_dim))
-            target_flow_actions = self.compute_step_flow_actions(batch['observations'], noises=noises)
-            actor_actions = self.network.select('step_actor_onestep_flow')(batch['observations'], noises, params=grad_params)
-            distill_loss = jnp.mean((actor_actions - target_flow_actions) ** 2)
 
-            # Q loss. 
-            actor_actions = jnp.clip(actor_actions, -1, 1)
-            qs = self.network.select('step_critic')(batch['observations'], actions=actor_actions)
-            q = jnp.mean(qs, axis=0)
-            
-            q_loss = -q.mean()
-            if self.config['normalize_q_loss']:
-                lam = jax.lax.stop_gradient(1 / jnp.abs(q).mean())
-                q_loss = lam * q_loss
-        else:
-            distill_loss = jnp.zeros(())
-            q_loss = jnp.zeros(())
-        # Total loss. 
+        # Distillation loss.
+        rng, noise_rng = jax.random.split(rng)
+        noises = jax.random.normal(noise_rng, (batch_size, action_dim))
+        target_flow_actions = self.compute_step_flow_actions(batch['observations'], noises=noises)
+        actor_actions = self.network.select('step_actor_onestep_flow')(batch['observations'], noises, params=grad_params)
+        distill_loss = jnp.mean((actor_actions - target_flow_actions) ** 2)
+
+        # Q loss.
+        actor_actions = jnp.clip(actor_actions, -1, 1)
+        qs = self.network.select('step_critic')(batch['observations'], actions=actor_actions)
+        q = jnp.mean(qs, axis=0)
+
+        q_loss = -q.mean()
+        if self.config['normalize_q_loss']:
+            lam = jax.lax.stop_gradient(1 / jnp.abs(q).mean())
+            q_loss = lam * q_loss
+        # Total loss.
         actor_loss = bc_flow_loss + self.config['step_alpha'] * distill_loss + q_loss
-        
+
         return actor_loss, {
             'actor_loss': actor_loss,
             'bc_flow_loss': bc_flow_loss,
@@ -226,10 +237,11 @@ class CGQAgent(flax.struct.PyTreeNode):
             'q_loss': q_loss,
         }
 
+    # Optimization.
 
     @jax.jit
     def total_loss(self, batch, grad_params, rng=None):
-        """Compute the total loss."""
+        """Combine the enabled critic and policy losses with logging metrics."""
         info = {}
         rng = rng if rng is not None else self.rng
 
@@ -251,12 +263,12 @@ class CGQAgent(flax.struct.PyTreeNode):
         for k, v in step_actor_info.items():
             info[f'step_actor/{k}'] = v
 
-        
+
         loss = chunk_critic_loss + chunk_actor_loss + step_critic_loss + step_actor_loss
         return loss, info
 
     def target_update(self, network, module_name):
-        """Update the target network."""
+        """Update the selected target network using Polyak averaging."""
         new_target_params = jax.tree_util.tree_map(
             lambda p, tp: p * self.config['tau'] + tp * (1 - self.config['tau']),
             self.network.params[f'modules_{module_name}'],
@@ -266,7 +278,7 @@ class CGQAgent(flax.struct.PyTreeNode):
 
     @staticmethod
     def _update(agent, batch):
-        """Update the agent and return a new agent with information dictionary."""
+        """Apply one optimization step and update target networks."""
         new_rng, rng = jax.random.split(agent.rng)
 
         def loss_fn(grad_params):
@@ -279,56 +291,33 @@ class CGQAgent(flax.struct.PyTreeNode):
 
     @jax.jit
     def update(self, batch):
+        """Update the agent from one training batch."""
         return self._update(self, batch)
-    
+
     @jax.jit
     def batch_update(self, batch):
-        """Update the agent and return a new agent with information dictionary."""
+        """Update the agent over a sequence of batches and average metrics."""
         agent, infos = jax.lax.scan(self._update, self, batch)
         return agent, jax.tree_util.tree_map(lambda x: x.mean(), infos)
-    
+
+    # Action sampling.
+
     @jax.jit
     def sample_chunk_actions(
         self,
         observations,
         rng=None,
     ):
-        if self.config["chunk_actor_type"] == "distill-ddpg":
-            noises = jax.random.normal(
-                rng,
-                (
-                    *observations.shape[: -len(self.config['ob_dims'])],  # batch_size
-                    self.config['action_dim'] * \
-                        (self.config['horizon_length'] if self.config["action_chunking"] else 1),
-                ),
-            )
-            actions = self.network.select(f'chunk_actor_onestep_flow')(observations, noises)
-            actions = jnp.clip(actions, -1, 1)
-
-        elif self.config["chunk_actor_type"] == "best-of-n":
-            action_dim = self.config['action_dim'] * \
-                        (self.config['horizon_length'] if self.config["action_chunking"] else 1)
-            noises = jax.random.normal(
-                rng,
-                (
-                    *observations.shape[: -len(self.config['ob_dims'])],  # batch_size
-                    self.config["chunk_actor_num_samples"], action_dim
-                ),
-            )
-            observations = jnp.repeat(observations[..., None, :], self.config["chunk_actor_num_samples"], axis=-2)
-            actions = self.compute_chunk_flow_actions(observations, noises)
-            actions = jnp.clip(actions, -1, 1)
-            if self.config["q_agg"] == "mean":
-                q = self.network.select("chunk_critic")(observations, actions).mean(axis=0)
-            else:
-                q = self.network.select("chunk_critic")(observations, actions).min(axis=0)
-            indices = jnp.argmax(q, axis=-1)
-
-            bshape = indices.shape
-            indices = indices.reshape(-1)
-            bsize = len(indices)
-            actions = jnp.reshape(actions, (-1, self.config["chunk_actor_num_samples"], action_dim))[jnp.arange(bsize), indices, :].reshape(
-                bshape + (action_dim,))
+        noises = jax.random.normal(
+            rng,
+            (
+                *observations.shape[: -len(self.config['ob_dims'])],  # batch_size
+                self.config['action_dim'] * \
+                    (self.config['horizon_length'] if self.config["action_chunking"] else 1),
+            ),
+        )
+        actions = self.network.select(f'chunk_actor_onestep_flow')(observations, noises)
+        actions = jnp.clip(actions, -1, 1)
 
         return actions
 
@@ -341,7 +330,7 @@ class CGQAgent(flax.struct.PyTreeNode):
         """Compute actions from the BC flow model using the Euler method."""
         if self.config['encoder'] is not None:
             observations = self.network.select('chunk_actor_bc_flow_encoder')(observations)
-        actions = noises #(B, action_dim)
+        actions = noises  # (B, action_dim)
         # Euler method.
         for i in range(self.config['flow_steps']):
             t = jnp.full((*observations.shape[:-1], 1), i / self.config['flow_steps'])
@@ -356,40 +345,17 @@ class CGQAgent(flax.struct.PyTreeNode):
         observations,
         rng=None,
     ):
-        action_dim = self.config['action_dim'] * self.config['action_horizon_length']
-        if self.config["actor_type"] == "distill-ddpg":
-            noises = jax.random.normal(
-                rng,
-                (
-                    *observations.shape[: -len(self.config['ob_dims'])], 
-                    action_dim
-                ),
-            )
-            actions = self.network.select(f'step_actor_onestep_flow')(observations, noises)
-            actions = jnp.clip(actions, -1, 1)
-
-        elif self.config["actor_type"] == "best-of-n":
-            noises = jax.random.normal(
-                rng,
-                (
-                    *observations.shape[: -len(self.config['ob_dims'])], 
-                    self.config["actor_num_samples"], action_dim
-                )
-            )
-            observations = jnp.repeat(observations[..., None, :], self.config["actor_num_samples"], axis=-2)
-            actions = self.compute_step_flow_actions(observations, noises)
-            actions = jnp.clip(actions, -1, 1)
-            if self.config["q_agg"] == "mean":
-                q = self.network.select("step_critic")(observations, actions).mean(axis=0)
-            else:
-                q = self.network.select("step_critic")(observations, actions).min(axis=0)
-            indices = jnp.argmax(q, axis=-1)
-
-            bshape = indices.shape
-            indices = indices.reshape(-1)
-            bsize = len(indices)
-            actions = jnp.reshape(actions, (-1, self.config["actor_num_samples"], action_dim))[jnp.arange(bsize), indices, :].reshape(
-                bshape + (action_dim,))
+        """Draw actions directly from the distilled step policy."""
+        action_dim = self.config['action_dim'] * self.config['policy_execution_horizon']
+        noises = jax.random.normal(
+            rng,
+            (
+                *observations.shape[: -len(self.config['ob_dims'])],
+                action_dim
+            ),
+        )
+        actions = self.network.select(f'step_actor_onestep_flow')(observations, noises)
+        actions = jnp.clip(actions, -1, 1)
         return actions
 
     @jax.jit
@@ -401,14 +367,16 @@ class CGQAgent(flax.struct.PyTreeNode):
         """Compute actions from the BC flow model using the Euler method."""
         if self.config['encoder'] is not None:
             observations = self.network.select('step_actor_bc_flow_encoder')(observations)
-        actions = noises # (B, action_dim)
+        actions = noises  # (B, action_dim)
         # Euler method.
         for i in range(self.config['flow_steps']):
-            t = jnp.full((*observations.shape[:-1], 1), i / self.config['flow_steps']) # (B, 1), Last dim is for time. 
+            t = jnp.full((*observations.shape[:-1], 1), i / self.config['flow_steps'])  # (B, 1), Last dim is for time.
             vels = self.network.select('step_actor_bc_flow')(observations, actions, t, is_encoded=True)
             actions = actions + vels / self.config['flow_steps']
         actions = jnp.clip(actions, -1, 1)
         return actions
+
+    # Initialization.
 
     @classmethod
     def create(
@@ -433,17 +401,17 @@ class CGQAgent(flax.struct.PyTreeNode):
         ob_dims = ex_observations.shape
         action_dim = ex_actions.shape[-1]
         chunk_actions = jnp.concatenate([ex_actions] * config["horizon_length"], axis=-1)
-        chunk_action_dim = chunk_actions.shape[-1] # action_dim * horizon_length
-        step_actions = jnp.concatenate([ex_actions] * config['action_horizon_length'], axis=-1)
+        chunk_action_dim = chunk_actions.shape[-1]  # action_dim * horizon_length
+        step_actions = jnp.concatenate([ex_actions] * config['policy_execution_horizon'], axis=-1)
         step_action_dim = step_actions.shape[-1]
 
-        if config['action_horizon_length'] > config['horizon_length']:
-            raise ValueError('action_horizon_length must not exceed horizon_length')
+        if config['policy_execution_horizon'] > config['horizon_length']:
+            raise ValueError('policy_execution_horizon must not exceed horizon_length')
         if (
             config['step_critic_type'] == 'SARSA'
-            and 2 * config['action_horizon_length'] > config['horizon_length']
+            and 2 * config['policy_execution_horizon'] > config['horizon_length']
         ):
-            raise ValueError('SARSA requires horizon_length >= 2 * action_horizon_length')
+            raise ValueError('SARSA requires horizon_length >= 2 * policy_execution_horizon')
 
         ex_step_actions = step_actions
         ex_chunk_actions = chunk_actions
@@ -484,7 +452,7 @@ class CGQAgent(flax.struct.PyTreeNode):
             layer_norm=config['actor_layer_norm'],
         )
 
-        
+
         network_info = dict(
             chunk_actor_bc_flow=(chunk_actor_bc_flow_def, (ex_observations, ex_chunk_actions, ex_times)),
             chunk_actor_onestep_flow=(chunk_actor_onestep_flow_def, (ex_observations, ex_chunk_actions)),
@@ -495,7 +463,7 @@ class CGQAgent(flax.struct.PyTreeNode):
             step_critic=(step_critic_def, (ex_observations, ex_step_actions)),
             target_step_critic=(copy.deepcopy(step_critic_def), (ex_observations, ex_step_actions)),
         )
-        
+
         networks = {k: v[0] for k, v in network_info.items()}
         network_args = {k: v[1] for k, v in network_info.items()}
 
@@ -519,33 +487,32 @@ class CGQAgent(flax.struct.PyTreeNode):
         return cls(rng, network=network, config=flax.core.FrozenDict(**config))
 
 
-def get_config():
+# Configuration.
 
+def get_config():
     config = ml_collections.ConfigDict(
         dict(
-            agent_name='cgq',  # Agent name.
-            ob_dims=ml_collections.config_dict.placeholder(list),  # Observation dimensions (will be set automatically).
-            action_dim=ml_collections.config_dict.placeholder(int),  # Action dimension (will be set automatically).
+            agent_name='cgq',  # Agent registry name.
+            ob_dims=ml_collections.config_dict.placeholder(list),  # Observation shape; inferred during creation.
+            action_dim=ml_collections.config_dict.placeholder(int),  # Action dimension; inferred during creation.
             lr=3e-4,  # Learning rate.
-            batch_size=256,  # Batch size.
-            actor_hidden_dims=(512, 512, 512, 512),  # Actor network hidden dimensions.
-            value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
-            layer_norm=True,  # Whether to use layer normalization.
-            actor_layer_norm=True,  # Whether to use layer normalization for the actor.
-            discount=0.99,  # Discount factor.
-            tau=0.005,  # Target network update rate.
+            batch_size=256,  # Training batch size.
+            actor_hidden_dims=(512, 512, 512, 512),  # Policy network hidden dimensions.
+            value_hidden_dims=(512, 512, 512, 512),  # Critic network hidden dimensions.
+            layer_norm=True,  # Whether to use layer normalization in the critic.
+            actor_layer_norm=True,  # Whether to use layer normalization in the policy.
+            discount=0.99,  # Reward discount factor.
+            tau=0.005,  # Target-network update rate.
             q_agg='mean',  # Aggregation method for target Q values.
-            step_alpha=100.0, # BC coefficient (need to be tuned for each environment).
+            step_alpha=100.0,  # BC coefficient (need to be tuned for each environment).
             alpha=100.0,  # BC coefficient (need to be tuned for each environment).
-            num_qs=2, # critic ensemble size
-            flow_steps=10,  # Number of flow steps.
+            num_qs=2,  # Number of Q-critic ensemble members.
+            flow_steps=10,  # Flow-integration or backward-adjoint steps; see the policy overview.
             normalize_q_loss=False,  # Whether to normalize the Q loss.
             encoder=ml_collections.config_dict.placeholder(str),  # Visual encoder name (None, 'impala_small', etc.).
-            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
-            action_horizon_length=1,  # Short policy/critic chunk length.
-            action_chunking=True,  # False means n-step return
-            actor_type="distill-ddpg",
-            chunk_actor_type="distill-ddpg",
+            horizon_length=5,  # Critic backup horizon; overridden by main.py.
+            policy_execution_horizon=1,  # Number of actions produced for execution per policy call.
+            action_chunking=True,  # Use action chunks rather than single-action conditioning.
             use_fourier_features=False,
             fourier_feature_dim=64,
             weight_decay=0.,

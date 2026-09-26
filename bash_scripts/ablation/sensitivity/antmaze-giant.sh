@@ -7,7 +7,7 @@ readonly run_group=nqa_sensitivity
 readonly -a seeds=(0 1 2 3)
 readonly -a inv_temps=(3 1 0.3 0.1 0.03)
 readonly -a tr_bounds=(0.1 0.3 1.0 3.0 -1)
-readonly action_horizon_length=1
+readonly policy_execution_horizon=1
 readonly expectile=0.9
 readonly discount=0.995
 readonly horizon_length=5
@@ -22,7 +22,7 @@ for seed in "${seeds[@]}"; do
         --seed="${seed}" \
         --env_name="${env_name}" \
         --agent=agents/nqa.py \
-        --agent.action_horizon_length="${action_horizon_length}" \
+        --agent.policy_execution_horizon="${policy_execution_horizon}" \
         --agent.inv_temp="${inv_temp}" \
         --agent.tr_bound="${tr_bound}" \
         --agent.expectile="${expectile}" \

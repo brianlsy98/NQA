@@ -1,34 +1,26 @@
-"""Noise-conditioned FQL with configurable TD horizon and action chunking.
+"""Noise-conditioned Flow Q-Learning (NFQL).
 
-Only critic conditioning and the backup/execution horizons vary. NFQL uses
-the same BC flow matching and one-step distillation objective as FQL, with a
-Monte Carlo sample of its noise-conditioned Q in the policy-improvement term.
-An auxiliary expectile critic Z supplies NFQL's bootstrap value; it does not
-add another actor objective or a FAN flow-anchoring penalty.
+Critic learning: Noise-conditioned Q and expectile Z with a horizon_length-step TD backup.
+Policy learning: FQL BC flow matching and one-step distillation, maximizing a sampled noisy Q;
+    no FAN anchoring penalty or additional Z actor objective.
+Horizons: action_chunking selects full-horizon actions or one action; the TD backup still spans
+    horizon_length transitions.
+Action sampling: Use the FQL one-step actor; this variant does not perform best-of-N selection.
+Implementation: Inherits FQL optimization, action sampling, and BC-flow integration; overrides
+    losses and network initialization.
 """
+
 import copy
 
 import flax
 import jax
 import jax.numpy as jnp
+import ml_collections
 import optax
 
-from agents.fql import FQLAgent, get_config as fql_config
+from agents.fql import FQLAgent
 from utils.flax_utils import ModuleDict, TrainState
 from utils.networks import ActorVectorField, Value
-
-
-def get_config():
-    config = fql_config()
-    config.agent_name = "nfql"
-    config.horizon_length = 5
-    config.action_chunking = True
-    config.actor_type = "distill-ddpg"
-    config.discount = 0.995
-    # Task-specific alpha is passed by the observation launcher.
-    config.num_zs = 2
-    config.expectile = 0.9
-    return config
 
 
 class NFQLAgent(FQLAgent):
@@ -38,13 +30,18 @@ class NFQLAgent(FQLAgent):
     H actions for QC. Update, sampling, and BC flow integration inherit FQL.
     """
 
+    # Batch preparation.
+
     @staticmethod
     def _actions(actions, config):
         if config["action_chunking"]:
             return actions.reshape(actions.shape[:-2] + (-1,))
         return actions[..., 0, :]
 
+    # Critic learning.
+
     def critic_loss(self, batch, grad_params, rng):
+        """Compute the critic learning loss and diagnostics."""
         actions = self._actions(batch["actions"], self.config)
         next_obs = batch["next_observations"][..., -1, :]
         rng, noise_rng = jax.random.split(rng)
@@ -87,7 +84,10 @@ class NFQLAgent(FQLAgent):
             "z_mean": z.mean(), "z_max": z.max(), "z_min": z.min(),
         }
 
+    # Policy learning.
+
     def actor_loss(self, batch, grad_params, rng):
+        """Compute the policy learning loss and diagnostics."""
         actions = self._actions(batch["actions"], self.config)
         batch_size, action_dim = actions.shape
         rng, x_rng, t_rng = jax.random.split(rng, 3)
@@ -128,8 +128,11 @@ class NFQLAgent(FQLAgent):
             "distill_loss": distill_loss, "q_loss": q_loss,
         }
 
+    # Initialization.
+
     @classmethod
     def create(cls, seed, ex_observations, ex_actions, config):
+        """Create networks, optimizer state, and the agent configuration."""
         horizon = config["horizon_length"]
         chunking = config["action_chunking"]
         if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon < 1:
@@ -183,3 +186,45 @@ class NFQLAgent(FQLAgent):
         config["ob_dims"] = ex_observations.shape
         config["action_dim"] = ex_actions.shape[-1]
         return cls(rng, network=network, config=flax.core.FrozenDict(**config))
+
+
+# Configuration.
+
+def get_config():
+    config = ml_collections.ConfigDict(
+        dict(
+            agent_name='nfql',  # Agent registry name.
+            lr=3e-4,  # Learning rate.
+
+            ob_dims=ml_collections.config_dict.placeholder(list),  # Observation shape; inferred during creation.
+            action_dim=ml_collections.config_dict.placeholder(int),  # Action dimension; inferred during creation.
+
+            batch_size=256,  # Training batch size.
+            actor_hidden_dims=(512, 512, 512, 512),  # Policy network hidden dimensions.
+            value_hidden_dims=(512, 512, 512, 512),  # Critic network hidden dimensions.
+            layer_norm=True,  # Whether to use layer normalization in the critic.
+            actor_layer_norm=False,  # Whether to use layer normalization in the policy.
+
+            discount=0.995,  # Reward discount factor.
+            tau=0.005,  # Target-network update rate.
+            num_qs=2,  # Number of Q-critic ensemble members.
+            q_agg='mean',
+
+            # Noise-conditioned critic and policy horizons
+            horizon_length=5,  # Critic backup horizon; overridden by main.py.
+            action_chunking=True,  # Use action chunks rather than single-action conditioning.
+            num_zs=2,  # Number of Z-critic ensemble members.
+            expectile=0.9,  # Expectile for auxiliary value regression.
+
+            # FQL policy learning
+            actor_type='distill-ddpg',
+            alpha=100.0,  # Task-specific value is passed by the observation launcher.
+            flow_steps=10,  # Flow-integration or backward-adjoint steps; see the policy overview.
+            normalize_q_loss=False,
+            best_of_n=32,
+            use_fourier_features=False,
+            fourier_feature_dim=64,
+            weight_decay=0.0,
+        )
+    )
+    return config

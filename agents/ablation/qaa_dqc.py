@@ -1,6 +1,17 @@
+"""Q-Adjoint Anchoring with Decoupled Q-Chunking (QAA-DQC).
+
+Critic learning: Chunk Q, a distilled action critic, and an implicit value function.
+Policy learning: BC flow matching and straight-path adjoint anchoring using action-critic
+    gradients.
+Horizons: horizon_length controls the critic backup; policy_execution_horizon independently
+    controls policy output length.
+Action sampling: Draw one-step policy candidates and rank best_of_n with the action critic.
+Implementation: Standalone composition of DQC critic learning and Q-adjoint anchoring.
+"""
+
 import copy
-from typing import Any
 from functools import partial
+from typing import Any
 
 import flax
 import jax
@@ -8,11 +19,13 @@ import jax.numpy as jnp
 import ml_collections
 import optax
 
+from utils.action_sampling import sample_best_actions
 from utils.flax_utils import ModuleDict, TrainState, nonpytree_field
 from utils.networks import ActorVectorField, Value
 
 
-def sg(x): return jax.lax.stop_gradient(x)
+def sg(x):
+    return jax.lax.stop_gradient(x)
 
 
 class QAADQCAgent(flax.struct.PyTreeNode):
@@ -22,14 +35,15 @@ class QAADQCAgent(flax.struct.PyTreeNode):
     Decoupled Q-Chunking's critic training compose when swapped into each other's agent.
     """
 
+    # Agent state.
     rng: Any
     network: Any
     config: Any = nonpytree_field()
 
-    ########## DQC critic ##########
+    # Critic learning.
 
     def chunk_critic_loss(self, batch, grad_params, rng):
-        """Compute the chunk critic loss."""
+        """Compute the chunk-critic learning loss and diagnostics."""
         batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
 
         next_v = self.network.select('value')(batch['next_observations'][..., -1, :])
@@ -46,7 +60,7 @@ class QAADQCAgent(flax.struct.PyTreeNode):
         }
 
     def action_critic_loss(self, batch, grad_params, rng):
-        """Compute the action critic loss."""
+        """Compute the action-critic and implicit-value losses and diagnostics."""
         chunk_next_observations = batch["next_observations"][..., -1, :]
         batch_chunk_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
         if self.config["use_chunk_critic"]:
@@ -94,7 +108,7 @@ class QAADQCAgent(flax.struct.PyTreeNode):
 
         return total_loss, info
 
-    ########## Q-Adjoint Anchoring actor ##########
+    # Policy learning.
 
     @partial(jax.jit)
     def adjoint_backwards(self, obs, xs, ts, terminal_adjoint):
@@ -114,11 +128,12 @@ class QAADQCAgent(flax.struct.PyTreeNode):
         return jnp.stack(list(reversed(adjoints)), axis=0)
 
     def actor_loss(self, batch, grad_params, rng):
+        """Compute the policy learning loss and diagnostics."""
         batch_actions = batch['actions'].reshape(batch['actions'].shape[0], -1)[..., :self.config["ac_action_dim"]]
         batch_size, action_dim = batch_actions.shape
         rng, x_rng, t_rng, noise_rng = jax.random.split(rng, 4)
 
-        ########## BC flow-matching loss.
+        # BC flow-matching loss.
         x_0 = jax.random.normal(x_rng, (batch_size, action_dim))
         x_1 = batch_actions
         t = jax.random.uniform(t_rng, (batch_size, 1))
@@ -128,7 +143,7 @@ class QAADQCAgent(flax.struct.PyTreeNode):
         pred = self.network.select('actor_bc_flow')(batch['observations'], x_t, t, params=grad_params)
         bc_flow_loss = jnp.mean(jnp.square(pred - vel).mean(axis=-1) * batch["valid"][..., -1])
 
-        ########## Adjoint-matching (anchored to the BC flow)
+        # Adjoint-matching (anchored to the BC flow)
         noise = jax.random.normal(noise_rng, (batch_size, action_dim))
         action = self.network.select("actor_one_step")(batch["observations"], noise, params=grad_params)
         action = jnp.clip(action, -1, 1)
@@ -162,9 +177,11 @@ class QAADQCAgent(flax.struct.PyTreeNode):
 
         return actor_loss, {'bc_flow_loss': bc_flow_loss, "adj_loss": adj_loss, **info}
 
+    # Optimization.
+
     @jax.jit
     def total_loss(self, batch, grad_params, rng=None):
-        """Compute the total loss."""
+        """Combine the enabled critic and policy losses with logging metrics."""
         info = {}
         rng = rng if rng is not None else self.rng
 
@@ -187,7 +204,7 @@ class QAADQCAgent(flax.struct.PyTreeNode):
         return loss, info
 
     def target_update(self, network, module_name):
-        """Update the target network."""
+        """Update the selected target network using Polyak averaging."""
         new_target_params = jax.tree_util.tree_map(
             lambda p, tp: p * self.config['tau'] + tp * (1 - self.config['tau']),
             self.network.params[f'modules_{module_name}'],
@@ -197,7 +214,7 @@ class QAADQCAgent(flax.struct.PyTreeNode):
 
     @staticmethod
     def _update(agent, batch):
-        """Update the agent and return a new agent with information dictionary."""
+        """Apply one optimization step and update target networks."""
         new_rng, rng = jax.random.split(agent.rng)
 
         def loss_fn(grad_params):
@@ -210,13 +227,16 @@ class QAADQCAgent(flax.struct.PyTreeNode):
 
     @jax.jit
     def update(self, batch):
+        """Update the agent from one training batch."""
         return self._update(self, batch)
 
     @jax.jit
     def batch_update(self, batch):
-        """Update the agent with a batch of batches."""
+        """Update the agent over a sequence of batches and average metrics."""
         agent, infos = jax.lax.scan(self._update, self, batch)
         return agent, jax.tree_util.tree_map(lambda x: x.mean(), infos)
+
+    # Action sampling.
 
     @jax.jit
     def sample_actions(
@@ -224,17 +244,11 @@ class QAADQCAgent(flax.struct.PyTreeNode):
         observations,
         rng,
     ):
-        """Sample actions using the noise-conditioned one-step policy directly (no rejection sampling)."""
-        noises = jax.random.normal(
-            rng,
-            (
-                *observations.shape[: -len(self.config['ob_dims'])],  # batch_size
-                self.config['ac_action_dim']
-            ),
-        )
-        actions = self.network.select('actor_one_step')(observations, noises)
-        actions = jnp.clip(actions, -1, 1)
-        return actions
+        """Return actions using the configured policy and candidate-selection rule."""
+        return sample_best_actions(self, observations, rng, self.config['ac_action_dim'],
+                                   'actor_one_step', 'action_critic')[0]
+
+    # Initialization.
 
     @classmethod
     def create(
@@ -260,7 +274,7 @@ class QAADQCAgent(flax.struct.PyTreeNode):
         ob_dims = ex_observations.shape
         action_dim = ex_actions.shape[-1]
 
-        ac_action_dim = config["policy_chunk_size"] * action_dim
+        ac_action_dim = config["policy_execution_horizon"] * action_dim
         ex_action_low_chunks = ex_action_chunks[..., :ac_action_dim]
 
         # Define critic (DQC) and actor (Q-Adjoint Anchoring) networks.
@@ -323,43 +337,46 @@ class QAADQCAgent(flax.struct.PyTreeNode):
         return cls(rng, network=network, config=flax.core.FrozenDict(**config))
 
 
+# Configuration.
+
 def get_config():
     config = ml_collections.ConfigDict(
         dict(
-            agent_name='qaa_dqc',   # Agent name.
-            lr=3e-4,                # Learning rate.
+            agent_name='qaa_dqc',  # Agent registry name.
+            lr=3e-4,  # Learning rate.
 
-            ob_dims=ml_collections.config_dict.placeholder(list),   # Observation dimensions (will be set automatically).
-            action_dim=ml_collections.config_dict.placeholder(int), # Action dimension (will be set automatically).
+            ob_dims=ml_collections.config_dict.placeholder(list),  # Observation shape; inferred during creation.
+            action_dim=ml_collections.config_dict.placeholder(int),  # Action dimension; inferred during creation.
 
-            batch_size=256,  # Batch size.
+            batch_size=256,  # Training batch size.
             actor_hidden_dims=(512, 512, 512, 512),  # Policy network hidden dimensions.
-            value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
-            layer_norm=True,        # Whether to use layer normalization for the critic(s).
-            actor_layer_norm=False, # Whether to use layer normalization for the policy.
+            value_hidden_dims=(512, 512, 512, 512),  # Critic network hidden dimensions.
+            layer_norm=True,  # Whether to use layer normalization in the critic.
+            actor_layer_norm=False,  # Whether to use layer normalization in the policy.
 
-            discount=0.999, # Discount factor.
-            tau=0.005,      # Target network update rate.
-            num_qs=2,       # Number of Q ensembles.
-            q_agg='mean',   # Aggregation function for Q values
-            flow_steps=10,  # Number of flow steps for the policy.
+            discount=0.999,  # Reward discount factor.
+            tau=0.005,  # Target-network update rate.
+            num_qs=2,  # Number of Q-critic ensemble members.
+            q_agg='mean',  # Aggregation function for Q values
+            best_of_n=32,  # Number of policy candidates for critic-based selection.
+            flow_steps=10,  # Flow-integration or backward-adjoint steps; see the policy overview.
 
-            ## DQC horizon parameters
-            use_chunk_critic=True,      # Whether or not to use a separate chunked critic
-            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
+            # DQC horizon parameters
+            use_chunk_critic=True,  # Whether or not to use a separate chunked critic
+            horizon_length=5,  # Critic backup horizon; overridden by main.py.
                                          #   Same as the critic chunk size if use_chunk_critic is True.
-            policy_chunk_size=1,        # Policy (actor) chunk size.
+            policy_execution_horizon=1,  # Number of actions produced for execution per policy call.
 
-            ## DQC backup and distillation parameters
-            distill_method="expectile",         # Implicit maximization loss for training the distilled critic
-            kappa_d=0.5,                        # Implicit coefficient for distillation
+            # DQC backup and distillation parameters
+            distill_method="expectile",  # Implicit maximization loss for training the distilled critic
+            kappa_d=0.5,  # Implicit coefficient for distillation
 
-            implicit_backup_type="quantile",    # Implicit maximization loss for implicit value backup
-            kappa_b=0.9,                        # Implicit value backup coefficient
+            implicit_backup_type="quantile",  # Implicit maximization loss for implicit value backup
+            kappa_b=0.9,  # Implicit value backup coefficient
 
-            ## Q-Adjoint Anchoring parameters
-            tr_bound=2.0,      # Trust Region Bound. (No clipping if -1)
-            inv_temp=0.3,      # Inverse temperature for adjoints.
+            # Q-Adjoint Anchoring parameters
+            tr_bound=2.0,  # Bound on the adjoint correction; -1 disables clipping.
+            inv_temp=0.3,  # Inverse temperature scaling critic-gradient guidance.
         )
     )
     return config

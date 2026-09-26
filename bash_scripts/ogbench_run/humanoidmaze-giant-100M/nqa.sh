@@ -15,7 +15,7 @@ for seed in 0 1 2; do
       --ogbench_dataset_dir=${OGBENCH_DIR}/data/humanoidmaze-giant-navigate-100m-v0 \
       --agent=agents/nqa.py \
       --agent.discount=0.999 \
-      --agent.action_horizon_length=1 \
+      --agent.policy_execution_horizon=1 \
       --agent.inv_temp=1 \
       --agent.tr_bound=3 \
       --agent.expectile=0.9 \

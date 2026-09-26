@@ -15,7 +15,7 @@ readonly -a env_names=(
   humanoidmaze-giant-navigate-singletask-task5-v0
 )
 readonly -a horizon_lengths=(5 10 15 20 25)
-readonly action_horizon_length=1
+readonly policy_execution_horizon=1
 readonly inv_temp=1.0
 readonly tr_bound=3
 readonly expectile=0.9
@@ -32,7 +32,7 @@ for seed in "${seeds[@]}"; do
         --env_name="${env_name}" \
         --ogbench_dataset_dir="${dataset_dir}" \
         --agent=agents/nqa.py \
-        --agent.action_horizon_length="${action_horizon_length}" \
+        --agent.policy_execution_horizon="${policy_execution_horizon}" \
         --agent.inv_temp="${inv_temp}" \
         --agent.tr_bound="${tr_bound}" \
         --agent.expectile="${expectile}" \

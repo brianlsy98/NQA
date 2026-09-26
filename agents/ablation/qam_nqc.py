@@ -1,6 +1,18 @@
+"""QAM policy learning with noise-conditioned Q-learning (QAM-NQC).
+
+Critic learning: Noise-conditioned Q over chunks or single actions, and an expectile Z critic
+    over policy prefixes.
+Policy learning: BC flow matching and QAM adjoint matching using Z gradients.
+Horizons: horizon_length controls the backup; policy_execution_horizon controls policy output
+    length. Unchunked NQL requires a one-action policy.
+Action sampling: Integrate the guided flow and select best_of_n candidates using Z.
+Implementation: Standalone composition of noise-conditioned critic learning and QAM policy
+    learning.
+"""
+
 import copy
-from typing import Any
 from functools import partial
+from typing import Any
 
 import flax
 import jax
@@ -31,13 +43,16 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
     action_chunking=True: Q(s, a_0, ..., a_{H-1}, noise) (NQC).
     action_chunking=False: Q(s, a_0, noise) (n-step NQL).
     Both retain the H-step reward and gamma**H continuation value.
-    The actor and auxiliary Z critic use action_horizon_length independently;
+    The actor and auxiliary Z critic use policy_execution_horizon independently;
     unchunked NQL requires this policy horizon to be 1.
     """
 
+    # Agent state.
     rng: Any
     network: Any
     config: Any = nonpytree_field()
+
+    # Loss helpers.
 
     @staticmethod
     def expectile_loss(adv, diff, expectile, power=2):
@@ -45,7 +60,7 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         weight = jnp.where(adv >= 0, expectile, (1 - expectile))
         return weight * (diff**power)
 
-    ########## Noise-conditioned Q-chunking critic ##########
+    # Batch preparation.
 
     @staticmethod
     def _critic_actions(actions, config):
@@ -54,17 +69,20 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
             return actions[..., 0, :]
         return actions.reshape(actions.shape[:-2] + (-1,))
 
+    # Critic learning.
+
     def critic_loss(self, batch, grad_params, rng):
+        """Compute the critic learning loss and diagnostics."""
         batch_action_chunks = self._critic_actions(batch["actions"], self.config)
-        batch_actions = batch["actions"][..., :self.config["action_horizon_length"], :]
-        batch_actions = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))                 # (B, action_dim * action_horizon_length)
+        batch_actions = batch["actions"][..., :self.config["policy_execution_horizon"], :]
+        batch_actions = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))  # (B, action_dim * policy_execution_horizon)
 
         noise_rng, rng = jax.random.split(rng, 2)
         noises = jax.random.normal(noise_rng, batch_actions.shape)
         next_obs = batch['next_observations'][..., -1, :]
         next_actions = self.compute_flow_actions(next_obs, noises)
 
-        ### Q
+        # Q
         next_zs = self.network.select('critic_z')(next_obs, next_actions)
         next_z = next_zs.mean(axis=0)
 
@@ -76,7 +94,7 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         )
         critic_loss = (jnp.square(q - target_q) * batch['valid'][..., -1]).mean()
 
-        ### Z
+        # Z
         z = self.network.select('critic_z')(batch['observations'], batch_actions, params=grad_params)
         n_rng, rng = jax.random.split(rng)
         n = jax.random.normal(n_rng, batch_actions.shape)
@@ -101,7 +119,7 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
             'z_min': z.min(),
         }
 
-    ########## QAM actor ##########
+    # Policy learning.
 
     @partial(jax.jit, static_argnames=("flow_steps"))
     def adj_matching(self, obs, rng, flow_steps=None):
@@ -158,12 +176,13 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         return jnp.stack(xs[:-1], axis=0), jnp.stack(list(reversed(adjs)), axis=0), jnp.stack(ts, axis=0), pre_adj_info
 
     def actor_loss(self, batch, grad_params, rng):
-        batch_actions = batch["actions"][..., :self.config["action_horizon_length"], :]
+        """Compute the policy learning loss and diagnostics."""
+        batch_actions = batch["actions"][..., :self.config["policy_execution_horizon"], :]
         batch_actions = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))
         batch_size, action_dim = batch_actions.shape
         rng, x_rng, t_rng, adj_rng = jax.random.split(rng, 4)
 
-        ## BC flow-matching loss.
+        # BC flow-matching loss.
         x_0 = jax.random.normal(x_rng, (batch_size, action_dim))
         x_1 = batch_actions
         t = jax.random.uniform(t_rng, (batch_size, 1))
@@ -175,7 +194,7 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
 
         actor_slow = self.network.select("target_actor_slow" if self.config["target_actor"] else "actor_slow")
 
-        ## Adjoint-matching
+        # Adjoint-matching
         xs, adjs, ts, pre_adj_info = self.adj_matching(batch["observations"], adj_rng)
         h = 1 / self.config["flow_steps"]
         sigmas = jnp.sqrt(2 * (1 - ts + h) / (ts + h))
@@ -194,9 +213,11 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         actor_loss = flow_loss + adj_loss
         return actor_loss, {'flow_loss': flow_loss, 'adj_loss': adj_loss, **pre_adj_info}
 
+    # Optimization.
+
     @jax.jit
     def total_loss(self, batch, grad_params, rng=None):
-        """Compute the total loss."""
+        """Combine the enabled critic and policy losses with logging metrics."""
         info = {}
         rng = rng if rng is not None else self.rng
 
@@ -214,7 +235,7 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         return loss, info
 
     def target_update(self, network, module_name):
-        """Update the target network."""
+        """Update the selected target network using Polyak averaging."""
         new_target_params = jax.tree_util.tree_map(
             lambda p, tp: p * self.config['tau'] + tp * (1 - self.config['tau']),
             self.network.params[f'modules_{module_name}'],
@@ -224,7 +245,7 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
 
     @staticmethod
     def _update(agent, batch):
-        """Update the agent and return a new agent with information dictionary."""
+        """Apply one optimization step and update target networks."""
         new_rng, rng = jax.random.split(agent.rng)
 
         def loss_fn(grad_params):
@@ -239,13 +260,16 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
 
     @jax.jit
     def update(self, batch):
+        """Update the agent from one training batch."""
         return self._update(self, batch)
 
     @jax.jit
     def batch_update(self, batch):
-        """Update the agent with a batch of batches."""
+        """Update the agent over a sequence of batches and average metrics."""
         agent, infos = jax.lax.scan(self._update, self, batch)
         return agent, jax.tree_util.tree_map(lambda x: x.mean(), infos)
+
+    # Action sampling.
 
     @jax.jit
     def compute_flow_actions(self, observations, noises):
@@ -271,7 +295,7 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         rng=None,
         best_of_n_override=None,
     ):
-        """Sample actions using best-of-N rejection sampling, scored by the Z-critic."""
+        """Return actions using the configured policy and candidate-selection rule."""
         seed = rng if rng is not None else self.rng
 
         def sample_fn(key):
@@ -284,6 +308,8 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         bfn_sample_fn = apply_bfn(sample_fn, score_fn, self.config["best_of_n"] if best_of_n_override is None else best_of_n_override)
         return bfn_sample_fn(seed)
 
+    # Initialization.
+
     @classmethod
     def create(
         cls,
@@ -292,12 +318,13 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         ex_actions,
         config,
     ):
+        """Create networks, optimizer state, and the agent configuration."""
         horizon = config["horizon_length"]
-        policy_horizon = config["action_horizon_length"]
+        policy_horizon = config["policy_execution_horizon"]
         if not 1 <= policy_horizon <= horizon:
-            raise ValueError("Require 1 <= action_horizon_length <= horizon_length")
+            raise ValueError("Require 1 <= policy_execution_horizon <= horizon_length")
         if not config.get("action_chunking", True) and policy_horizon != 1:
-            raise ValueError("Unchunked NQL requires action_horizon_length=1")
+            raise ValueError("Unchunked NQL requires policy_execution_horizon=1")
         rng = jax.random.PRNGKey(seed)
         rng, init_rng = jax.random.split(rng, 2)
 
@@ -306,7 +333,7 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         action_chunks = cls._critic_actions(
             jnp.stack([ex_actions] * config["horizon_length"], axis=-2), config
         )
-        actions = jnp.concatenate([ex_actions] * config["action_horizon_length"], axis=-1)
+        actions = jnp.concatenate([ex_actions] * config["policy_execution_horizon"], axis=-1)
         action_dim = actions.shape[-1]
 
         critic_def = Value(
@@ -357,39 +384,41 @@ class QAMNQCAgent(flax.struct.PyTreeNode):
         return cls(rng, network=network, config=flax.core.FrozenDict(**config))
 
 
+# Configuration.
+
 def get_config():
     config = ml_collections.ConfigDict(
         dict(
-            agent_name='qam_nqc',  # Agent name.
-            ob_dims=ml_collections.config_dict.placeholder(list),   # Observation dimensions (will be set automatically).
-            action_dim=ml_collections.config_dict.placeholder(int), # Action dimension (will be set automatically).
+            agent_name='qam_nqc',  # Agent registry name.
+            ob_dims=ml_collections.config_dict.placeholder(list),  # Observation shape; inferred during creation.
+            action_dim=ml_collections.config_dict.placeholder(int),  # Action dimension; inferred during creation.
 
-            ## Common hyperparamters
-            lr=3e-4,                  # Learning rate.
-            batch_size=256,           # Batch size.
-            actor_hidden_dims=(512, 512, 512, 512),  # Actor network hidden dimensions.
-            actor_layer_norm=False,
-            value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
-            value_layer_norm=True,
-            discount=0.99,            # Discount factor.
-            tau=0.005,                # Target network update rate.
+            # Common hyperparamters
+            lr=3e-4,  # Learning rate.
+            batch_size=256,  # Training batch size.
+            actor_hidden_dims=(512, 512, 512, 512),  # Policy network hidden dimensions.
+            actor_layer_norm=False,  # Whether to use layer normalization in the policy.
+            value_hidden_dims=(512, 512, 512, 512),  # Critic network hidden dimensions.
+            value_layer_norm=True,  # Whether to use layer normalization in the critic.
+            discount=0.99,  # Reward discount factor.
+            tau=0.005,  # Target-network update rate.
 
-            ## Noise-conditioned Q-chunking hyperparameters
-            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
-            action_chunking=True,    # False: n-step NQL; True: noise-conditioned Q-chunking.
-            num_qs=2,                 # Critic ensemble size
-            num_zs=2,                 # Critic ensemble size
-            expectile=0.9,            # Expectile for critic Z regression
-            action_horizon_length=1,  # Action chunking length for actor input
+            # Noise-conditioned Q-chunking hyperparameters
+            horizon_length=5,  # Critic backup horizon; overridden by main.py.
+            action_chunking=True,  # Use action chunks rather than single-action conditioning.
+            num_qs=2,  # Number of Q-critic ensemble members.
+            num_zs=2,  # Number of Z-critic ensemble members.
+            expectile=0.9,  # Expectile for auxiliary value regression.
+            policy_execution_horizon=1,  # Number of actions produced for execution per policy call.
 
-            ## QAM (adjoint-matching) actor hyperparameters
-            flow_steps=10,             # Number of flow steps.
-            inv_temp=0.3,              # Inverse temperature that controls the influence of Q for QAM
+            # QAM (adjoint-matching) actor hyperparameters
+            flow_steps=10,  # Flow-integration or backward-adjoint steps; see the policy overview.
+            inv_temp=0.3,  # Inverse temperature scaling critic-gradient guidance.
             target_actor=True,
             residual=False,
             clip_adj=True,
             clip_grad=True,
-            best_of_n=32,              # Best-of-N rejection sampling for policy extraction.
+            best_of_n=32,  # Number of policy candidates for critic-based selection.
         )
     )
     return config

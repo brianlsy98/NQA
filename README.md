@@ -1,5 +1,6 @@
 <div align="center" style="color-scheme: light dark; padding: 28px 20px; margin: 32px 0 24px;">
   <h1 style="color: light-dark(#404230, #d9d0c7); margin: 0 0 8px;">Noise-conditioned Q-Adjoint Anchoring</h1>
+  <p style="color: light-dark(#5e6049, #aca795); margin: 0 0 18px;"><strong style="color: light-dark(#404230, #d9d0c7);">Keywords:</strong> Offline-to-Online RL, Generative Policies, Distributional RL.</p>
   <p style="color: light-dark(#5e6049, #aca795); margin: 0 0 18px;"><strong style="color: light-dark(#404230, #d9d0c7);">Preliminaries:</strong> <a href="https://arxiv.org/abs/2601.14234">Q-Adjoint Matching</a>, <a href="https://arxiv.org/abs/2605.01663">Flow Anchoring</a>, <a href="https://arxiv.org/abs/2512.10926">Decoupled Q-Chunking</a>, <a href="https://arxiv.org/abs/2605.01663">Noise-conditioned Q-Learning</a></p>
   <p aria-label="NQA color palette">
     <img alt="#d9d0c7" src="https://img.shields.io/badge/%20-d9d0c7?style=flat-square" width="52" height="8">
@@ -10,13 +11,19 @@
   </p>
 </div>
 
+<h2 style="color-scheme: light dark; color: light-dark(#404230, #d9d0c7); border-bottom: 2px solid light-dark(#aca795, #7c7e62); padding-bottom: 0.3em;">Overview</h2>
+
 <p align="center">
   <img alt="NQA overview" src="./assets/NQA-Overview.svg" width="100%">
 </p>
 
-<h2 style="color-scheme: light dark; color: light-dark(#404230, #d9d0c7); border-bottom: 2px solid light-dark(#aca795, #7c7e62); padding-bottom: 0.3em;">Overview</h2>
+Noise-conditioned Q-Adjoint Anchoring (NQA) is an inference- *and* training-efficient off-policy reinforcement learning (RL) algorithm evaluated on offline-to-online RL tasks. NQA is both highly efficient and expressive, building upon the theory of adjoint matching (left in the above figure) and distributional RL (right in the above figure).
 
-Noise-conditioned Q-Adjoint Anchoring (NQA) is an offline-to-online reinforcement learning method with a noise-conditioned critic and a single-step flow policy. This repository contains the NQA implementation, baseline agents, and launch scripts for OGBench experiments and ablation studies.
+NQA greatly outperforms prior offline-to-online RL approaches (left in the below figure). Particularly, it solves `humanoidmaze-giant-navigate-100M-singletask` cases in OGBench with a critic action input horizon of 15 (right in the below figure).
+
+<p align="center">
+  <img alt="NQA performance results" src="./assets/NQA-Performance.svg" width="100%">
+</p>
 
 Start with the setup below, then use the reproduction commands to run a single task or a benchmark suite.
 
@@ -59,7 +66,7 @@ python main.py \
   --env_name=cube-triple-play-singletask-task2-v0 \
   --agent=agents/nqa.py \
   --agent.discount=0.995 \
-  --agent.action_horizon_length=3 \
+  --agent.policy_execution_horizon=3 \
   --agent.inv_temp=1 \
   --agent.tr_bound=3 \
   --agent.expectile=0.9 \
@@ -131,7 +138,7 @@ Run configurations, CSV metrics, and checkpoints are stored under `exp/nqa/<run_
 | [`main.py`](main.py) | Offline-to-online training entrypoint. |
 | [`agents/nqa.py`](agents/nqa.py) | NQA agent implementation and default configuration. |
 | [`agents/`](agents/) | Baseline agents and ablation implementations. |
-| [`envs/`](envs/) | OGBench and D4RL environment and dataset utilities. |
+| [`envs/`](envs/) | OGBench environment and dataset utilities. |
 | [`utils/`](utils/) | Dataset, network, evaluation, and logging utilities. |
 | [`bash_scripts/`](bash_scripts/) | Benchmark, ablation, tuning, and visualization launchers. |
 | [`assets/`](assets/) | Overview figure and result plots. |

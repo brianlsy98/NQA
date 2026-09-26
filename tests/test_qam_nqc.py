@@ -13,7 +13,7 @@ def make_config(chunking=True, horizon=5, policy_horizon=1):
     config = get_config()
     config.action_chunking = chunking
     config.horizon_length = horizon
-    config.action_horizon_length = policy_horizon
+    config.policy_execution_horizon = policy_horizon
     config.actor_hidden_dims = (8, 8)
     config.value_hidden_dims = (8, 8)
     config.flow_steps = 2

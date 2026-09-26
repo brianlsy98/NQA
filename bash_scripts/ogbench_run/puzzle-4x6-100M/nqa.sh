@@ -15,7 +15,7 @@ for seed in 0 1 2; do
       --ogbench_dataset_dir=${OGBENCH_DIR}/data/puzzle-4x6-play-100m-v0 \
       --agent=agents/nqa.py \
       --agent.discount=0.999 \
-      --agent.action_horizon_length=3 \
+      --agent.policy_execution_horizon=3 \
       --agent.inv_temp=0.1 \
       --agent.tr_bound=1 \
       --agent.expectile=0.9 \

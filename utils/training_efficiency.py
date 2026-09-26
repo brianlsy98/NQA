@@ -96,10 +96,8 @@ def configure_agent(config, *, batch_size: int, horizon: int, action_horizon: in
     config.batch_size = batch_size
     config.horizon_length = horizon
 
-    if hasattr(config, "action_horizon_length"):
-        config.action_horizon_length = action_horizon
-    if hasattr(config, "policy_chunk_size"):
-        config.policy_chunk_size = action_horizon
+    if hasattr(config, "policy_execution_horizon"):
+        config.policy_execution_horizon = action_horizon
     if hasattr(config, "encoder"):
         config.encoder = None
     if hasattr(config, "min_reward"):

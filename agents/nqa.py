@@ -1,4 +1,16 @@
+"""Noise-conditioned Q-Adjoint Anchoring (NQA).
+
+Critic learning: Noise-conditioned chunk Q and an expectile Z critic over policy prefixes.
+Policy learning: BC flow matching and straight-path adjoint anchoring using Z gradients;
+    flow_steps sets backward-adjoint steps.
+Horizons: horizon_length controls the critic chunk and backup; policy_execution_horizon
+    independently controls policy output length.
+Action sampling: Draw actions directly from the one-step policy without critic-based selection.
+Implementation: Standalone agent with local loss, update, sampling, and initialization methods.
+"""
+
 import copy
+from functools import partial
 from typing import Any
 
 import flax
@@ -10,36 +22,41 @@ import optax
 from utils.flax_utils import ModuleDict, TrainState, nonpytree_field
 from utils.networks import ActorVectorField, Value
 
-from functools import partial
 
-def sg(x): return jax.lax.stop_gradient(x)
+def sg(x):
+    return jax.lax.stop_gradient(x)
+
 
 class NQAAgent(flax.struct.PyTreeNode):
     """Noise-conditioned Q-Adjoint Anchoring."""
 
+    # Agent state.
     rng: Any
     network: Any
     config: Any = nonpytree_field()
-    
+
+    # Loss helpers.
+
     @staticmethod
     def expectile_loss(adv, diff, expectile, power=2):
         """Compute the expectile loss."""
         weight = jnp.where(adv >= 0, expectile, (1 - expectile))
         return weight * (diff**power)
-    
-    def critic_loss(self, batch, grad_params, rng):
-        batch_action_chunks = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))    # (B, action_dim * horizon_length)
-        batch_actions       = batch["actions"][..., :self.config["action_horizon_length"], :]
-        batch_actions       = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))          # (B, action_dim * action_horizon_length)
-        noise_rng, rng = jax.random.split(rng, 2)
-        noises  = jax.random.normal(noise_rng, batch_actions.shape)
-        next_actions = self.network.select('actor_one_step')(batch['next_observations'][..., -1, :], noises)
-        next_actions = jnp.clip(next_actions, -1, 1)
 
-        ### Q        
+    # Critic learning.
+
+    def critic_loss(self, batch, grad_params, rng):
+        """Compute the critic learning loss and diagnostics."""
+        batch_action_chunks = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))  # (B, action_dim * horizon_length)
+        batch_actions       = batch["actions"][..., :self.config["policy_execution_horizon"], :]
+        batch_actions       = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))  # (B, action_dim * policy_execution_horizon)
+        noise_rng, rng = jax.random.split(rng, 2)
+        next_actions, noises = self._sample_actions_with_noise(batch['next_observations'][..., -1, :], noise_rng)
+
+        # Q
         next_zs = self.network.select('critic_z')(batch['next_observations'][..., -1, :], next_actions)
         next_z = next_zs.mean(axis=0)
-        
+
         target_q = batch['rewards'][..., -1] + \
             (self.config['discount'] ** self.config["horizon_length"]) * batch['masks'][..., -1] * next_z
 
@@ -48,7 +65,7 @@ class NQAAgent(flax.struct.PyTreeNode):
         )
         critic_loss = (jnp.square(q - target_q) * batch['valid'][..., -1]).mean()
 
-        ### Z
+        # Z
         z = self.network.select('critic_z')(batch['observations'], batch_actions, params=grad_params)
         n_rng, rng = jax.random.split(rng)
         n = jax.random.normal(n_rng, batch_actions.shape)
@@ -69,7 +86,8 @@ class NQAAgent(flax.struct.PyTreeNode):
             'z_max': z.max(),
             'z_min': z.min(),
         }
-    
+
+    # Policy learning.
 
     @partial(jax.jit)
     def adjoint_backwards(self, obs, xs, ts, terminal_adjoint):
@@ -90,13 +108,14 @@ class NQAAgent(flax.struct.PyTreeNode):
 
 
     def actor_loss(self, batch, grad_params, rng):
-        batch_actions = batch["actions"][..., :self.config["action_horizon_length"], :]
-        batch_actions = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))  # (B, action_dim * action_horizon_length)
-    
+        """Compute the policy learning loss and diagnostics."""
+        batch_actions = batch["actions"][..., :self.config["policy_execution_horizon"], :]
+        batch_actions = jnp.reshape(batch_actions, (batch_actions.shape[0], -1))  # (B, action_dim * policy_execution_horizon)
+
         batch_size, action_dim = batch_actions.shape
         rng, x_rng, t_rng, noise_rng = jax.random.split(rng, 4)
 
-        ########## BC flow-matching loss.
+        # BC flow-matching loss.
         x_0 = jax.random.normal(x_rng, (batch_size, action_dim))
         x_1 = batch_actions
         t   = jax.random.uniform(t_rng, (batch_size, 1))
@@ -105,8 +124,8 @@ class NQAAgent(flax.struct.PyTreeNode):
 
         pred = self.network.select('actor_bc_flow')(batch['observations'], x_t, t, params=grad_params)
         bc_flow_loss = jnp.mean(jnp.square(pred - vel).mean(axis=-1) * batch["valid"][..., -1])
-        
-        ########## Adjoint-matching
+
+        # Adjoint-matching
         # Action Sampling
         noise = jax.random.normal(noise_rng, (batch_size, action_dim))
         action = self.network.select("actor_one_step")(batch["observations"], noise, params=grad_params)
@@ -143,8 +162,11 @@ class NQAAgent(flax.struct.PyTreeNode):
 
         return actor_loss, {'bc_flow_loss': bc_flow_loss, "adj_loss": adj_loss, **info}
 
+    # Optimization.
+
     @jax.jit
     def total_loss(self, batch, grad_params, rng=None):
+        """Combine the enabled critic and policy losses with logging metrics."""
         info = {}
         rng = rng if rng is not None else self.rng
 
@@ -162,6 +184,7 @@ class NQAAgent(flax.struct.PyTreeNode):
         return loss, info
 
     def target_update(self, network, module_name):
+        """Update the selected target network using Polyak averaging."""
         new_target_params = jax.tree_util.tree_map(
             lambda p, tp: p * self.config['tau'] + tp * (1 - self.config['tau']),
             self.network.params[f'modules_{module_name}'],
@@ -171,6 +194,7 @@ class NQAAgent(flax.struct.PyTreeNode):
 
     @staticmethod
     def _update(agent, batch):
+        """Apply one optimization step and update target networks."""
         new_rng, rng = jax.random.split(agent.rng)
 
         def loss_fn(grad_params):
@@ -183,12 +207,23 @@ class NQAAgent(flax.struct.PyTreeNode):
 
     @jax.jit
     def update(self, batch):
+        """Update the agent from one training batch."""
         return self._update(self, batch)
-    
+
     @jax.jit
     def batch_update(self, batch):
+        """Update the agent over a sequence of batches and average metrics."""
         agent, infos = jax.lax.scan(self._update, self, batch)
         return agent, jax.tree_util.tree_map(lambda x: x.mean(), infos)
+
+    # Action sampling.
+
+    def _sample_actions_with_noise(self, observations, rng):
+        """Draw one policy sample and retain its noise for critic conditioning."""
+        noises = jax.random.normal(rng, observations.shape[:-len(self.config['ob_dims'])] +
+                                   (self.config['action_dim'],))
+        actions = self.network.select('actor_one_step')(observations, noises)
+        return jnp.clip(actions, -1, 1), noises
 
     @jax.jit
     def sample_actions(
@@ -196,18 +231,10 @@ class NQAAgent(flax.struct.PyTreeNode):
         observations,
         rng,
     ):
-        noises = jax.random.normal(
-            rng,
-            (
-                *observations.shape[: -len(self.config['ob_dims'])],  # batch_size
-                self.config['action_dim']
-            ),
-        )
-        actions = self.network.select('actor_one_step')(observations, noises)
-        actions = jnp.clip(actions, -1, 1)
-        
-        return actions
+        """Draw actions directly from the one-step policy."""
+        return self._sample_actions_with_noise(observations, rng)[0]
 
+    # Initialization.
 
     @classmethod
     def create(
@@ -217,13 +244,14 @@ class NQAAgent(flax.struct.PyTreeNode):
         ex_actions,
         config,
     ):
+        """Create networks, optimizer state, and the agent configuration."""
         rng = jax.random.PRNGKey(seed)
         rng, init_rng = jax.random.split(rng, 2)
 
         ex_times = ex_actions[..., :1]
         ob_dims = ex_observations.shape
         action_chunks = jnp.concatenate([ex_actions] * config["horizon_length"], axis=-1)
-        actions = jnp.concatenate([ex_actions] * config["action_horizon_length"], axis=-1)
+        actions = jnp.concatenate([ex_actions] * config["policy_execution_horizon"], axis=-1)
         action_dim = actions.shape[-1]
 
         critic_def = Value(
@@ -246,7 +274,7 @@ class NQAAgent(flax.struct.PyTreeNode):
             layer_norm=config['actor_layer_norm'],
             action_dim=action_dim,
         )
-        
+
         network_info = dict(
             critic=(critic_def, (ex_observations, jnp.concatenate((action_chunks, actions), axis=-1))),
             target_critic=(copy.deepcopy(critic_def), (ex_observations, jnp.concatenate((action_chunks, actions), axis=-1))),
@@ -272,36 +300,39 @@ class NQAAgent(flax.struct.PyTreeNode):
 
         return cls(rng, network=network, config=flax.core.FrozenDict(**config))
 
+
+# Configuration.
+
 def get_config():
     config = ml_collections.ConfigDict(
         dict(
-            agent_name='nqa',  # Agent name.
-            ob_dims=ml_collections.config_dict.placeholder(list),   # Observation dimensions (will be set automatically).
-            action_dim=ml_collections.config_dict.placeholder(int), # Action dimension (will be set automatically).
-            
-            ## Common hyperparamters
-            lr=3e-4,                  # Learning rate.
-            batch_size=256,           # Batch size.
-            actor_hidden_dims=(512, 512, 512, 512),  # Actor network hidden dimensions.
-            actor_layer_norm=False,
-            value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
-            value_layer_norm=True,
-            discount=0.99,            # Discount factor.
-            tau=0.005,                # Target network update rate.
-            
-            ## Noise-conditioned Q-chunking hyperparameters
-            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
-            num_qs=2,                 # Critic ensemble size
-            num_zs=2,                 # Critic ensemble size
-            expectile=0.9,            # Expectile for critic Z regression
+            agent_name='nqa',  # Agent registry name.
+            ob_dims=ml_collections.config_dict.placeholder(list),  # Observation shape; inferred during creation.
+            action_dim=ml_collections.config_dict.placeholder(int),  # Action dimension; inferred during creation.
 
-            ## Proximal Adjoint Matching hyperparameters
-            flow_steps=10,            # Number of flow steps.
-            tr_bound=2.0,             # Trust Region Bound. (No clipping if -1)
-            
-            ## Main hyperparameters
-            action_horizon_length=1,  # Action chunking length for actor input
-            inv_temp=0.3,             # Inverse temperature for adjoints.
+            # Common hyperparamters
+            lr=3e-4,  # Learning rate.
+            batch_size=256,  # Training batch size.
+            actor_hidden_dims=(512, 512, 512, 512),  # Policy network hidden dimensions.
+            actor_layer_norm=False,  # Whether to use layer normalization in the policy.
+            value_hidden_dims=(512, 512, 512, 512),  # Critic network hidden dimensions.
+            value_layer_norm=True,  # Whether to use layer normalization in the critic.
+            discount=0.99,  # Reward discount factor.
+            tau=0.005,  # Target-network update rate.
+
+            # Noise-conditioned Q-chunking hyperparameters
+            horizon_length=5,  # Critic backup horizon; overridden by main.py.
+            num_qs=2,  # Number of Q-critic ensemble members.
+            num_zs=2,  # Number of Z-critic ensemble members.
+            expectile=0.9,  # Expectile for auxiliary value regression.
+
+            # Proximal Adjoint Matching hyperparameters
+            flow_steps=10,  # Flow-integration or backward-adjoint steps; see the policy overview.
+            tr_bound=2.0,  # Bound on the adjoint correction; -1 disables clipping.
+
+            # Main hyperparameters
+            policy_execution_horizon=1,  # Number of actions produced for execution per policy call.
+            inv_temp=0.3,  # Inverse temperature scaling critic-gradient guidance.
         )
     )
     return config

@@ -1,4 +1,15 @@
+"""DSRL with learned latent-noise steering.
+
+Critic learning: Expected-return Q-learning and distillation into a latent-noise critic.
+Policy learning: BC flow matching and entropy-regularized optimization of a latent-noise policy.
+Horizons: action_chunking selects full-horizon actions or one action; the TD backup still spans
+    horizon_length transitions.
+Action sampling: Generate latent noises, integrate the BC flow, and select best_of_n using Q.
+Implementation: Standalone agent with local loss, update, sampling, and initialization methods.
+"""
+
 import copy
+from functools import partial
 from typing import Any
 
 import flax
@@ -6,24 +17,28 @@ import jax
 import jax.numpy as jnp
 import ml_collections
 import optax
+
 from utils.flax_utils import ModuleDict, TrainState, nonpytree_field
 from utils.networks import Value, LogParam, ActorVectorField, MLP, TanhNormal
 
-from functools import partial
 
 class DSRLAgent(flax.struct.PyTreeNode):
     """DSRL agent - https://arxiv.org/abs/2506.15799"""
 
+    # Agent state.
     rng: Any
     network: Any
     config: Any = nonpytree_field()
 
+    # Critic learning.
+
     def critic_loss(self, batch, grad_params, rng):
+        """Compute the critic learning loss and diagnostics."""
         if self.config["action_chunking"]:
             batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))
         else:
-            batch_actions = batch["actions"][..., 0, :] # take the first action
-        
+            batch_actions = batch["actions"][..., 0, :]  # take the first action
+
         # Critic loss.
         rng, sample_rng, noise_rng = jax.random.split(rng, 3)
         next_actions = self.sample_actions(batch['next_observations'][..., -1, :], rng=sample_rng)
@@ -58,12 +73,15 @@ class DSRLAgent(flax.struct.PyTreeNode):
             'q_min': q.min(),
         }
 
+    # Policy learning.
+
     def actor_loss(self, batch, grad_params, rng):
+        """Compute the policy learning loss and diagnostics."""
         if self.config["action_chunking"]:
             batch_actions = jnp.reshape(batch["actions"], (batch["actions"].shape[0], -1))  # fold in horizon_length together with action_dim
         else:
-            batch_actions = batch["actions"][..., 0, :] # take the first one
-        
+            batch_actions = batch["actions"][..., 0, :]  # take the first one
+
         batch_size, action_dim = batch_actions.shape
 
         # BC flow loss.
@@ -97,7 +115,7 @@ class DSRLAgent(flax.struct.PyTreeNode):
         total_loss = flow_loss + actor_loss + alpha_loss
 
         action_std = dist._distribution.stddev()
-        
+
         return total_loss, {
             'total_loss': total_loss,
             'flow_loss': flow_loss,
@@ -109,7 +127,10 @@ class DSRLAgent(flax.struct.PyTreeNode):
             'q': q.mean(),
         }
 
+    # Optimization.
+
     def total_loss(self, batch, grad_params, rng=None):
+        """Combine the enabled critic and policy losses with logging metrics."""
         info = {}
         rng = rng if rng is not None else self.rng
 
@@ -127,6 +148,7 @@ class DSRLAgent(flax.struct.PyTreeNode):
         return loss, info
 
     def target_update(self, network, module_name):
+        """Update the selected target network using Polyak averaging."""
         new_target_params = jax.tree_util.tree_map(
             lambda p, tp: p * self.config['tau'] + tp * (1 - self.config['tau']),
             self.network.params[f'modules_{module_name}'],
@@ -136,6 +158,7 @@ class DSRLAgent(flax.struct.PyTreeNode):
 
     @staticmethod
     def _update(self, batch):
+        """Apply one optimization step and update target networks."""
         new_rng, rng = jax.random.split(self.rng)
 
         def loss_fn(grad_params):
@@ -149,19 +172,24 @@ class DSRLAgent(flax.struct.PyTreeNode):
 
     @jax.jit
     def update(self, batch):
+        """Update the agent from one training batch."""
         return self._update(self, batch)
-    
+
     @jax.jit
     def batch_update(self, batch):
+        """Update the agent over a sequence of batches and average metrics."""
         agent, infos = jax.lax.scan(self._update, self, batch)
         return agent, jax.tree_util.tree_map(lambda x: x.mean(), infos)
-    
+
+    # Action sampling.
+
     @jax.jit
     def sample_actions(
         self,
         observations,
         rng,
     ):
+        """Return actions using the configured policy and candidate-selection rule."""
         action_dim = self.config['action_dim'] * \
                         (self.config['horizon_length'] if self.config["action_chunking"] else 1)
         observations = jnp.repeat(observations[..., None, :], self.config["best_of_n"], axis=-2)
@@ -172,7 +200,7 @@ class DSRLAgent(flax.struct.PyTreeNode):
 
         actions = self.sample_flow_actions(observations, noises)
         actions = jnp.clip(actions, -1, 1)
-        
+
         q = self.network.select("critic")(observations, actions).mean(axis=0)
         indices = jnp.argmax(q, axis=-1)
 
@@ -181,7 +209,7 @@ class DSRLAgent(flax.struct.PyTreeNode):
         bsize = len(indices)
         actions = jnp.reshape(actions, (-1, self.config["best_of_n"], action_dim))[jnp.arange(bsize), indices, :].reshape(
             bshape + (action_dim,))
-        
+
         return actions
 
     @jax.jit
@@ -199,6 +227,8 @@ class DSRLAgent(flax.struct.PyTreeNode):
         actions = jnp.clip(actions, -1, 1)
         return actions
 
+    # Initialization.
+
     @classmethod
     def create(
         cls,
@@ -207,6 +237,7 @@ class DSRLAgent(flax.struct.PyTreeNode):
         ex_actions,
         config,
     ):
+        """Create networks, optimizer state, and the agent configuration."""
         rng = jax.random.PRNGKey(seed)
         rng, init_rng = jax.random.split(rng, 2)
 
@@ -220,11 +251,11 @@ class DSRLAgent(flax.struct.PyTreeNode):
 
         if config['target_entropy'] is None:
             config['target_entropy'] = -config['target_entropy_multiplier'] * full_action_dim
-        
+
         critic_def = Value(hidden_dims=config['value_hidden_dims'], layer_norm=config["value_layer_norm"], num_ensembles=config["num_qs"])
         actor_base_cls = partial(MLP, hidden_dims=config["actor_hidden_dims"], activate_final=True)
         actor_def = TanhNormal(actor_base_cls, full_action_dim)
-        
+
         actor_bc_flow_def = ActorVectorField(
             hidden_dims=config['actor_hidden_dims'],
             action_dim=full_action_dim,
@@ -258,41 +289,43 @@ class DSRLAgent(flax.struct.PyTreeNode):
         return cls(rng, network=network, config=flax.core.FrozenDict(**config))
 
 
+# Configuration.
+
 def get_config():
     config = ml_collections.ConfigDict(
         dict(
-            agent_name='dsrl',  # Agent name.
-            ob_dims=ml_collections.config_dict.placeholder(list),   # Observation dimensions (will be set automatically).
-            action_dim=ml_collections.config_dict.placeholder(int), # Action dimension (will be set automatically).
-            
-            ## Common hyperparamters
-            lr=3e-4,  # Learning rate.
-            batch_size=256,  # Batch size.
-            actor_hidden_dims=(512, 512, 512, 512),  # Actor network hidden dimensions.
-            actor_layer_norm=False,
-            value_hidden_dims=(512, 512, 512, 512),  # Value network hidden dimensions.
-            value_layer_norm=True,
-            
-            ## Q-chunking hyperparameters
-            horizon_length=5,  # Critic chunk length; overridden by main.py's --horizon_length.
-            action_chunking=True,                                       # Use Q-chunking
-            
-            ## RL hyperparameters
-            num_qs=2,        # Critic ensemble size
+            agent_name='dsrl',  # Agent registry name.
+            ob_dims=ml_collections.config_dict.placeholder(list),  # Observation shape; inferred during creation.
+            action_dim=ml_collections.config_dict.placeholder(int),  # Action dimension; inferred during creation.
 
-            discount=0.99,  # Discount factor.
-            tau=0.005,      # Target network update rate.
-            flow_steps=10,  # Number of flow steps.
-            
-            best_of_n=32,    # Best-of-n for computing Q-targets and sampling actions.
-            
-            ## Main hyperparameter(s)
-            noise_scale=1.0,    # Noise action scale.
-            
-            ## Other design variants/hyperparameters
+            # Common hyperparamters
+            lr=3e-4,  # Learning rate.
+            batch_size=256,  # Training batch size.
+            actor_hidden_dims=(512, 512, 512, 512),  # Policy network hidden dimensions.
+            actor_layer_norm=False,  # Whether to use layer normalization in the policy.
+            value_hidden_dims=(512, 512, 512, 512),  # Critic network hidden dimensions.
+            value_layer_norm=True,  # Whether to use layer normalization in the critic.
+
+            # Q-chunking hyperparameters
+            horizon_length=5,  # Critic backup horizon; overridden by main.py.
+            action_chunking=True,  # Use action chunks rather than single-action conditioning.
+
+            # RL hyperparameters
+            num_qs=2,  # Number of Q-critic ensemble members.
+
+            discount=0.99,  # Reward discount factor.
+            tau=0.005,  # Target-network update rate.
+            flow_steps=10,  # Flow-integration or backward-adjoint steps; see the policy overview.
+
+            best_of_n=32,  # Number of policy candidates for critic-based selection.
+
+            # Main hyperparameter(s)
+            noise_scale=1.0,  # Noise action scale.
+
+            # Other design variants/hyperparameters
             target_entropy=ml_collections.config_dict.placeholder(float),  # Target entropy (None for automatic tuning).
-            target_entropy_multiplier=0.5,          # Multiplier to dim(A) for target entropy.
-            use_target_latent=True,                 # Use the target BC policy network to form the latent space
+            target_entropy_multiplier=0.5,  # Multiplier to dim(A) for target entropy.
+            use_target_latent=True,  # Use the target BC policy network to form the latent space
         )
     )
     return config
