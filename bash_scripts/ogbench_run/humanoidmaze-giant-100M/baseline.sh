@@ -5,15 +5,15 @@ set -euo pipefail
 : "${OGBENCH_DIR:?Set OGBENCH_DIR to the OGBench root directory}"
 readonly dataset_dir="${OGBENCH_DIR}/data/humanoidmaze-giant-navigate-100m-v0"
 
-readonly -a seeds=(0)
+readonly -a seeds=(0 1 2 3 4 5 6 7)
 readonly -a env_names=(
   humanoidmaze-giant-navigate-singletask-task1-v0
-  # humanoidmaze-giant-navigate-singletask-task2-v0
-  # humanoidmaze-giant-navigate-singletask-task3-v0
-  # humanoidmaze-giant-navigate-singletask-task4-v0
-  # humanoidmaze-giant-navigate-singletask-task5-v0
+  humanoidmaze-giant-navigate-singletask-task2-v0
+  humanoidmaze-giant-navigate-singletask-task3-v0
+  humanoidmaze-giant-navigate-singletask-task4-v0
+  humanoidmaze-giant-navigate-singletask-task5-v0
 )
-readonly -a methods=(ifql dsrl qam dqc rebrac fql cgq fan)
+readonly -a methods=(cgq dqc dsrl fan fql ifql nqa qam rebrac)
 
 for seed in "${seeds[@]}"; do
   for env_name in "${env_names[@]}"; do
@@ -35,12 +35,19 @@ for seed in "${seeds[@]}"; do
             --agent.num_qs=2
           )
           ;;
+        nqa)
+          method_args=(
+            --agent=agents/nqa.py
+            --agent.policy_execution_horizon=1
+            --agent.inv_temp=1
+            --agent.tr_bound=3
+            --agent.expectile=0.9
+          )
+          ;;
         qam)
           method_args=(
             --agent=agents/qam.py
             --agent.inv_temp=0.3
-            --agent.fql_alpha=0
-            --agent.edit_scale=0
             --agent.num_qs=2
           )
           ;;

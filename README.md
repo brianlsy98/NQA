@@ -56,7 +56,7 @@ Without activating the environment, prefix Python and shell-script commands with
 
 ### Run NQA on a single task
 
-The following command uses the configuration in [`bash_scripts/ogbench_run/cube-triple/nqa.sh`](bash_scripts/ogbench_run/cube-triple/nqa.sh) for `cube-triple` task 2:
+The following command uses the configuration in [`bash_scripts/ogbench_run/cube-triple/nqa.sh`](bash_scripts/ogbench_run/cube-triple/nqa.sh):
 
 ```bash
 python main.py \
@@ -87,7 +87,7 @@ bash bash_scripts/ogbench_run/antmaze-giant/nqa.sh
 bash bash_scripts/ogbench_run/antmaze-giant/baseline.sh
 ```
 
-These scripts run experiments sequentially. Check the seed lists, task lists, and method lists before launching: the antmaze-giant NQA launcher currently runs seeds 0–2, while its baseline launcher runs seed 0. Adjust the seed lists to match the experiment coverage you want to reproduce. Baselines include IDQL (`agents/ifql.py`), DSRL, QAM, DQC, ReBRAC, FQL, CGQ, and FAN.
+These scripts run experiments sequentially. Check the seed lists, task lists, and method lists before launching. Adjust the seed lists to match the experiment coverage you want to reproduce. Baselines include IDQL (`agents/ifql.py`), DSRL, QAM, DQC, ReBRAC, FQL, CGQ, and FAN.
 
 ### Configure 100M datasets
 
@@ -116,11 +116,11 @@ For a direct `main.py` invocation, pass the dataset directory with `--ogbench_da
 | Scripts | Experiment |
 | --- | --- |
 | [`bash_scripts/ablation/sensitivity/`](bash_scripts/ablation/sensitivity/) | Inverse-temperature and trust-region bound sweeps. |
-| [`bash_scripts/ablation/actionh/`](bash_scripts/ablation/actionh/) | Action horizon ablations. |
-| [`bash_scripts/ablation/horizon/`](bash_scripts/ablation/horizon/) | Chunk horizon ablations. |
+| [`bash_scripts/ablation/actionh/`](bash_scripts/ablation/actionh/) | Policy execution horizon ablations. |
+| [`bash_scripts/ablation/horizon/`](bash_scripts/ablation/horizon/) | Critic chunk horizon ablations. |
 | [`bash_scripts/ablation/kappa/`](bash_scripts/ablation/kappa/) | Expectile sweeps. |
-| [`bash_scripts/ablation/qaa_nqc/`](bash_scripts/ablation/qaa_nqc/) | Critic ablations. |
-| [`bash_scripts/observation/`](bash_scripts/observation/) | QAM comparisons and trajectory visualization. |
+| [`bash_scripts/ablation/qaa_nqc/`](bash_scripts/ablation/qaa_nqc/) | Q-Adjoint Anchoring and Noise-conditioned Q-Chunking ablations. |
+| [`bash_scripts/observation/`](bash_scripts/observation/) | Testing the importance of adjoints and distributional RL. |
 | [`bash_scripts/param_tuning/`](bash_scripts/param_tuning/) | Baseline hyperparameter tuning. |
 
 For example:
@@ -145,4 +145,4 @@ Run configurations, CSV metrics, and checkpoints are stored under `exp/nqa/<run_
 
 <h2 style="color-scheme: light dark; color: light-dark(#404230, #d9d0c7); border-bottom: 2px solid light-dark(#aca795, #7c7e62); padding-bottom: 0.3em;">Acknowledgments</h2>
 
-This codebase is built on top of [QC](https://github.com/colinqiyangli/qc), [DQC](https://github.com/ColinQiyangLi/dqc), [FQL](https://github.com/seohongpark/fql), and [FAN](https://github.com/brianlsy98/FAN).
+This codebase is built on top of [QAM](https://github.com/ColinQiyangLi/qam) and [FAN](https://github.com/brianlsy98/FAN).

@@ -2,15 +2,15 @@
 
 set -euo pipefail
 
-readonly -a seeds=(0)
+readonly -a seeds=(0 1 2 3 4 5 6 7)
 readonly -a env_names=(
-  # antmaze-large-navigate-singletask-task1-v0
+  antmaze-large-navigate-singletask-task1-v0
   antmaze-large-navigate-singletask-task2-v0
   antmaze-large-navigate-singletask-task3-v0
   antmaze-large-navigate-singletask-task4-v0
   antmaze-large-navigate-singletask-task5-v0
 )
-readonly -a methods=(qam)
+readonly -a methods=(cgq dqc dsrl fan fql ifql nqa qam rebrac)
 
 for seed in "${seeds[@]}"; do
   for env_name in "${env_names[@]}"; do
@@ -33,12 +33,19 @@ for seed in "${seeds[@]}"; do
             --agent.best_of_n=32
           )
           ;;
+        nqa)
+          method_args=(
+            --agent=agents/nqa.py
+            --agent.policy_execution_horizon=1
+            --agent.inv_temp=1
+            --agent.tr_bound=3
+            --agent.expectile=0.9
+          )
+          ;;
         qam)
           method_args=(
             --agent=agents/qam.py
             --agent.inv_temp=1
-            --agent.fql_alpha=0
-            --agent.edit_scale=0
             --agent.num_qs=2
             --agent.best_of_n=32
           )

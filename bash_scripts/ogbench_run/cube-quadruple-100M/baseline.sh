@@ -5,28 +5,19 @@ set -euo pipefail
 : "${OGBENCH_DIR:?Set OGBENCH_DIR to the OGBench root directory}"
 readonly dataset_dir="${OGBENCH_DIR}/data/cube-quadruple-play-100m-v0"
 
-readonly -a seeds=(0)
-readonly -a jobs=(
-  "cube-quadruple-play-singletask-task4-v0 dsrl"
-  "cube-quadruple-play-singletask-task4-v0 qam"
-  "cube-quadruple-play-singletask-task4-v0 dqc"
-  "cube-quadruple-play-singletask-task4-v0 rebrac"
-  "cube-quadruple-play-singletask-task4-v0 fql"
-  "cube-quadruple-play-singletask-task4-v0 cgq"
-  "cube-quadruple-play-singletask-task4-v0 fan"
-  "cube-quadruple-play-singletask-task5-v0 ifql"
-  "cube-quadruple-play-singletask-task5-v0 dsrl"
-  "cube-quadruple-play-singletask-task5-v0 qam"
-  "cube-quadruple-play-singletask-task5-v0 dqc"
-  "cube-quadruple-play-singletask-task5-v0 rebrac"
-  "cube-quadruple-play-singletask-task5-v0 fql"
-  "cube-quadruple-play-singletask-task5-v0 cgq"
-  "cube-quadruple-play-singletask-task5-v0 fan"
+readonly -a seeds=(0 1 2 3 4 5 6 7)
+readonly -a env_names=(
+  cube-quadruple-play-singletask-task1-v0
+  cube-quadruple-play-singletask-task2-v0
+  cube-quadruple-play-singletask-task3-v0
+  cube-quadruple-play-singletask-task4-v0
+  cube-quadruple-play-singletask-task5-v0
 )
+readonly -a methods=(cgq dqc dsrl fan fql ifql nqa qam rebrac)
 
 for seed in "${seeds[@]}"; do
-  for job in "${jobs[@]}"; do
-      read -r env_name method <<< "${job}"
+  for env_name in "${env_names[@]}"; do
+    for method in "${methods[@]}"; do
       horizon_length=5
       case "${method}" in
         ifql)
@@ -44,12 +35,19 @@ for seed in "${seeds[@]}"; do
             --agent.num_qs=2
           )
           ;;
+        nqa)
+          method_args=(
+            --agent=agents/nqa.py
+            --agent.policy_execution_horizon=3
+            --agent.inv_temp=1
+            --agent.tr_bound=1
+            --agent.expectile=0.9
+          )
+          ;;
         qam)
           method_args=(
             --agent=agents/qam.py
             --agent.inv_temp=1
-            --agent.fql_alpha=0
-            --agent.edit_scale=0
             --agent.num_qs=2
           )
           ;;
@@ -110,5 +108,6 @@ for seed in "${seeds[@]}"; do
         "${method_args[@]}" \
         --agent.discount=0.999 \
         --horizon_length="${horizon_length}"
+    done
   done
 done

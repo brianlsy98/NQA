@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly -a seeds=(0)
+readonly -a seeds=(0 1 2 3 4 5 6 7)
 readonly -a env_names=(
   puzzle-4x4-play-singletask-task1-v0
   puzzle-4x4-play-singletask-task2-v0
@@ -10,7 +10,7 @@ readonly -a env_names=(
   puzzle-4x4-play-singletask-task4-v0
   puzzle-4x4-play-singletask-task5-v0
 )
-readonly -a methods=(ifql dsrl qam dqc rebrac fql cgq fan)
+readonly -a methods=(cgq dqc dsrl fan fql ifql nqa qam rebrac)
 
 for seed in "${seeds[@]}"; do
   for env_name in "${env_names[@]}"; do
@@ -28,16 +28,23 @@ for seed in "${seeds[@]}"; do
         dsrl)
           method_args=(
             --agent=agents/dsrl.py
-            --agent.noise_scale=1
+            --agent.noise_scale=0.5
             --agent.num_qs=2
+          )
+          ;;
+        nqa)
+          method_args=(
+            --agent=agents/nqa.py
+            --agent.policy_execution_horizon=3
+            --agent.inv_temp=0.1
+            --agent.tr_bound=1
+            --agent.expectile=0.9
           )
           ;;
         qam)
           method_args=(
             --agent=agents/qam.py
-            --agent.inv_temp=0.03
-            --agent.fql_alpha=0
-            --agent.edit_scale=0
+            --agent.inv_temp=0.1
             --agent.num_qs=2
           )
           ;;
@@ -46,7 +53,7 @@ for seed in "${seeds[@]}"; do
             --agent=agents/dqc.py
             --agent.q_agg=mean
             --agent.kappa_d=0.5
-            --agent.kappa_b=0.5
+            --agent.kappa_b=0.9
             --agent.use_chunk_critic=True
             --agent.best_of_n=32
             --agent.policy_execution_horizon=3

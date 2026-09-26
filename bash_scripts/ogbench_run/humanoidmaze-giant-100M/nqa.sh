@@ -1,4 +1,4 @@
-for seed in 0 1 2; do
+for seed in 0 1 2 3 4 5 6 7; do
   for env_name in humanoidmaze-giant-navigate-singletask-task1-v0 \
                   humanoidmaze-giant-navigate-singletask-task2-v0 \
                   humanoidmaze-giant-navigate-singletask-task3-v0 \

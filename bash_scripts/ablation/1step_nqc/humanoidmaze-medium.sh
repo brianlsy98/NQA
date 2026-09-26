@@ -8,7 +8,7 @@ readonly -a env_names=(
   humanoidmaze-medium-navigate-singletask-task1-v0
 )
 readonly run_group=1step_nqc
-readonly -a seeds=(1)
+readonly -a seeds=(0 1 2 3)
 readonly -a arms=(qamf qamf_nqc fan fan_nqc qaa)
 readonly discount=0.999
 for seed in "${seeds[@]}"; do
