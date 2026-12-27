@@ -35,6 +35,7 @@ flags.DEFINE_integer('frame_skip', 10, 'Environment steps between rendered frame
 flags.DEFINE_integer('fps', 30, 'Output video frame rate.')
 flags.DEFINE_integer('width', 720, 'Render width.')
 flags.DEFINE_integer('height', 720, 'Render height.')
+flags.DEFINE_bool('follow_humanoid', False, 'Track the humanoid with a close, angled camera.')
 flags.DEFINE_integer('max_steps', 0, 'Cap on environment steps per episode (0 = env default).')
 flags.DEFINE_bool('successes_only', True, 'Keep only episodes that reach the goal.')
 flags.DEFINE_integer('hold_frames', 15, 'Frames to repeat at the end of a successful episode.')
@@ -59,10 +60,21 @@ def write_mp4(frames, path, fps):
     assert proc.wait() == 0, f'ffmpeg failed for {path}'
 
 
-def rollout(agent, env, rng, action_dim, max_steps, frame_skip):
+def rollout(agent, env, rng, action_dim, max_steps, frame_skip, follow_humanoid=False, seed=None):
     """Run one episode, returning (frames, success, steps)."""
-    observation, _ = env.reset()
-    frames = [env.render().copy()]
+    observation, _ = env.reset(seed=seed)
+
+    def render_frame():
+        if follow_humanoid:
+            maze = env.unwrapped
+            camera = maze.custom_camera
+            camera.distance = 9.5
+            camera.elevation = -70
+            camera.lookat[:2] = maze.data.qpos[:2]
+            camera.lookat[2] = 0.8
+        return env.render().copy()
+
+    frames = [render_frame()]
     action_queue = []
     success = False
     step = 0
@@ -83,7 +95,7 @@ def rollout(agent, env, rng, action_dim, max_steps, frame_skip):
 
         done = terminated or truncated or success
         if step % frame_skip == 0 or done:
-            frames.append(env.render().copy())
+            frames.append(render_frame())
         if done:
             break
 
@@ -98,6 +110,8 @@ def main(_):
         run_flags = json.load(f)
     env_name = run_flags['env_name']
     config = dict(run_flags['agent'])
+    if 'policy_execution_horizon' not in config and 'action_horizon_length' in config:
+        config['policy_execution_horizon'] = config['action_horizon_length']
     config['horizon_length'] = run_flags['horizon_length']
 
     restore_epoch = FLAGS.restore_epoch
@@ -118,9 +132,9 @@ def main(_):
         height=FLAGS.height,
     )
 
-    # The saved config records the flat per-step dims, which is what create() expects.
+    # create() expects per-step actions; saved action_dim conventions vary by agent.
     ob_dim = int(np.prod(config['ob_dims']))
-    step_action_dim = config['action_dim'] // config['policy_execution_horizon']
+    step_action_dim = int(np.prod(env.action_space.shape))
     ex_observations = np.zeros((ob_dim,), dtype=np.float32)
     ex_actions = np.zeros((step_action_dim,), dtype=np.float32)
 
@@ -128,11 +142,15 @@ def main(_):
     agent = restore_agent_with_file(agent, ckpt_path)
 
     os.makedirs(FLAGS.out_dir, exist_ok=True)
+    np.random.seed(FLAGS.seed)
+    env.action_space.seed(FLAGS.seed)
     rng = jax.random.PRNGKey(FLAGS.seed)
     kept = 0
     for episode in range(FLAGS.episodes):
         frames, success, steps, rng = rollout(
-            agent, env, rng, step_action_dim, FLAGS.max_steps, FLAGS.frame_skip
+            agent, env, rng, step_action_dim, FLAGS.max_steps, FLAGS.frame_skip,
+            follow_humanoid=FLAGS.follow_humanoid and env_name.startswith("humanoidmaze-"),
+            seed=FLAGS.seed + episode,
         )
         print(f'episode {episode}: success={success} steps={steps} frames={len(frames)}', flush=True)
 

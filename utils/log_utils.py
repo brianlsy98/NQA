@@ -50,26 +50,11 @@ class CsvLogger:
 
     def save(self, dst_path):
         if self.file is not None:
-            self.file.close()
-            src_path = self.path
-            try:
-                shutil.copyfile(src_path, dst_path)
-            except FileNotFoundError:
-                print(f"Error: '{src_path}' not found.")
-            except Exception as e:
-                print(f"An error occurred: {e}")
-
-            self.file = open(self.path, 'a')
+            self.file.flush()
+            shutil.copyfile(self.path, dst_path)
 
     def restore(self, src_path):
-        dst_path = self.path
-        try:
-            shutil.copyfile(src_path, dst_path)
-        except FileNotFoundError:
-            print(f"Error: '{src_path}' not found.")
-        except Exception as e:
-            print(f"An error occurred: {e}")
-        
+        shutil.copyfile(src_path, self.path)
         self.header = get_csv_header(self.path)
         self.file = open(self.path, 'a')
 

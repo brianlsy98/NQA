@@ -1,4 +1,4 @@
-import glob, tqdm, wandb, os, json, random, time, warnings, jax
+import glob, tqdm, wandb, os, json, random, time, jax
 
 from absl import app, flags
 from ml_collections import config_flags
@@ -28,7 +28,7 @@ flags.DEFINE_integer('buffer_size', 1000000, 'Replay buffer size.')
 flags.DEFINE_integer('log_interval', 5000, 'Logging interval.')
 flags.DEFINE_integer('eval_interval', 50000, 'Evaluation interval.')
 flags.DEFINE_integer('save_interval', 50000, 'Save interval.')  # for the offline stage only.
-flags.DEFINE_integer('online_save_interval', 0, 'Save interval for the online stage (0 = never). The final online step is always saved when this is positive.')
+flags.DEFINE_integer('online_save_interval', 0, 'Online checkpoint interval (0 = final step only).')
 flags.DEFINE_integer('start_training', 5000, 'when does training start')
 
 flags.DEFINE_integer('utd_ratio', 1, "update to data ratio")
@@ -39,7 +39,7 @@ flags.DEFINE_integer('video_frame_skip', 3, 'Frame skip for videos.')
 
 config_flags.DEFINE_config_file('agent', 'agents/nqa.py', lock_config=False)
 
-flags.DEFINE_float('dataset_proportion', 1.0, "Proportion of the dataset to use")
+flags.DEFINE_float('dataset_proportion', 1.0, "Fraction of training rows to use per dataset or shard")
 flags.DEFINE_integer('dataset_replace_interval', 1000, 'Dataset replace interval, used for large datasets because of memory constraints')
 flags.DEFINE_string('ogbench_dataset_dir', None, 'OGBench dataset directory')
 
@@ -91,21 +91,22 @@ def main(_):
                       tags=FLAGS.tags.split(","), mode=os.environ.get('WANDB_MODE', 'online'))
     FLAGS.save_dir = os.path.join(FLAGS.save_dir, wandb.run.project, FLAGS.run_group, FLAGS.env_name, f"seed_{FLAGS.seed}", exp_name)
     
+    random.seed(FLAGS.seed)
+    np.random.seed(FLAGS.seed)
+    if not 0 < FLAGS.dataset_proportion <= 1:
+        raise ValueError('--dataset_proportion must be in (0, 1]')
     # data loading
     if FLAGS.ogbench_dataset_dir is not None:
         # custom ogbench dataset
-        assert FLAGS.dataset_replace_interval != 0
-        # assert FLAGS.dataset_proportion == 1.0
+        if FLAGS.dataset_replace_interval <= 0:
+            raise ValueError('--dataset_replace_interval must be positive for sharded datasets')
         dataset_idx = 0
         dataset_paths = [
             file for file in sorted(glob.glob(f"{FLAGS.ogbench_dataset_dir}/*.npz")) if '-val.npz' not in file
         ]
 
-        if FLAGS.dataset_proportion < 1.:
-            num_datasets = len(dataset_paths)
-            num_subset_datasets = max(1, int(num_datasets * FLAGS.dataset_proportion))
-            print("actual data proportion:", num_subset_datasets / num_datasets)
-            dataset_paths = dataset_paths[:num_subset_datasets]
+        if not dataset_paths:
+            raise FileNotFoundError(f'No training .npz shards found in {FLAGS.ogbench_dataset_dir}')
 
         env, eval_env, train_dataset, val_dataset = make_ogbench_env_and_datasets(
             FLAGS.env_name,
@@ -115,11 +116,12 @@ def main(_):
     else:
         env, eval_env, train_dataset, val_dataset = make_env_and_datasets(FLAGS.env_name)
 
-    # house keeping
-    random.seed(FLAGS.seed)
-    np.random.seed(FLAGS.seed)
+    # Some OGBench environments sample actions during reset.
+    env.action_space.seed(FLAGS.seed)
+    eval_env.action_space.seed(FLAGS.seed + 1)
+    eval_env.reset(seed=FLAGS.seed + 1)
 
-    online_rng, rng = jax.random.split(jax.random.PRNGKey(FLAGS.seed), 2)
+    online_rng, _ = jax.random.split(jax.random.PRNGKey(FLAGS.seed), 2)
     
     config = FLAGS.agent
     discount = FLAGS.agent.discount
@@ -127,16 +129,13 @@ def main(_):
 
     # handle dataset
     def process_train_dataset(ds):
-        """
-        Process the train dataset to 
-            - handle dataset proportion
-            - handle sparse reward
-            - convert to action chunked dataset
-        """
+        """Select training rows once per shard and optionally sparsify rewards."""
 
         ds = Dataset.create(**ds)
         if FLAGS.dataset_proportion < 1.0:
             new_size = int(len(ds['masks']) * FLAGS.dataset_proportion)
+            if new_size < FLAGS.horizon_length:
+                raise ValueError('Selected dataset is shorter than --horizon_length')
             ds = Dataset.create(
                 **{k: v[:new_size] for k, v in ds.items()}
             )
@@ -184,17 +183,19 @@ def main(_):
             print("found existing completed run. Exiting...")
             exit()
 
-        try:
-            with open(os.path.join(FLAGS.save_dir, 'progress.tk'), 'r') as f:
-                progress = f.read()
-            
-            load_stage, load_step = progress.split(",")
+        progress_path = os.path.join(FLAGS.save_dir, 'progress.tk')
+        if os.path.exists(progress_path):
+            with open(progress_path) as f:
+                load_stage, load_step = f.read().strip().split(",")
             load_step = int(load_step)
+            if load_stage != "offline" or not 0 < load_step <= FLAGS.offline_steps:
+                raise ValueError(f"Invalid or unsupported progress in {progress_path}: {load_stage},{load_step}")
             agent = restore_agent(agent, restore_path=FLAGS.save_dir, restore_epoch=load_step)
             restore_csv_loggers(csv_loggers, FLAGS.save_dir)
-            assert load_stage == "offline", "online restoring is not supported"
             success = True
-        except:
+        elif glob.glob(os.path.join(glob.escape(FLAGS.save_dir), 'params_*.pkl')):
+            raise FileNotFoundError(f"Checkpoints exist without {progress_path}. Use a new --run_group to restart.")
+        else:
             success = False
             load_stage = None
             load_step = None
@@ -203,8 +204,7 @@ def main(_):
         load_stage = None
         load_step = None
 
-    if not success:  # if failed to load, start over
-        print("failed to load prev run")
+    if not success:
         os.makedirs(FLAGS.save_dir, exist_ok=True)
         flag_dict = get_flag_dict()
         with open(os.path.join(FLAGS.save_dir, 'flags.json'), 'w') as f:
@@ -218,6 +218,15 @@ def main(_):
     # Offline RL
     if load_stage == "offline" and load_step is not None:
         start_step = load_step + 1
+        if FLAGS.ogbench_dataset_dir is not None:
+            dataset_idx = (load_step // FLAGS.dataset_replace_interval) % len(dataset_paths)
+            if dataset_idx:
+                shard, _ = make_ogbench_env_and_datasets(
+                    FLAGS.env_name, dataset_path=dataset_paths[dataset_idx],
+                    compact_dataset=False, dataset_only=True, cur_env=env,
+                )
+                train_dataset = process_train_dataset(shard)
+                del shard
         print(f"restoring from offline step {start_step}")
     else:
         start_step = 1
@@ -262,11 +271,15 @@ def main(_):
             logger.log(eval_info, "eval", step=log_step)
             
         # saving
-        if FLAGS.save_interval > 0 and i % FLAGS.save_interval == 0:
+        if (FLAGS.save_interval > 0 and i % FLAGS.save_interval == 0) or (
+            i == FLAGS.offline_steps and FLAGS.online_steps == 0
+        ):
             save_agent(agent, FLAGS.save_dir, log_step)
             save_csv_loggers(csv_loggers, FLAGS.save_dir)
-            with open(os.path.join(FLAGS.save_dir, 'progress.tk'), 'w') as f:
+            progress_path = os.path.join(FLAGS.save_dir, 'progress.tk')
+            with open(progress_path + '.tmp', 'w') as f:
                 f.write(f"offline,{i}")
+            os.replace(progress_path + '.tmp', progress_path)
 
     # transition from offline to online
     print(train_dataset.keys())
@@ -284,7 +297,7 @@ def main(_):
     # Online RL
     update_info = {}
     action_queue = []  # for action chunking
-    ob, _ = env.reset()
+    ob, _ = env.reset(seed=FLAGS.seed)
 
     for i in tqdm.tqdm(range(1, FLAGS.online_steps + 1)):
         log_step = FLAGS.offline_steps + i
@@ -397,10 +410,10 @@ def main(_):
 
         # saving. No progress.tk is written here: online restoring is not
         # supported, so a restarted run always redoes the online stage.
-        if FLAGS.online_save_interval > 0 and \
-            (i == FLAGS.online_steps or i % FLAGS.online_save_interval == 0):
+        if i == FLAGS.online_steps or (
+            FLAGS.online_save_interval > 0 and i % FLAGS.online_save_interval == 0
+        ):
             save_agent(agent, FLAGS.save_dir, log_step)
-            save_csv_loggers(csv_loggers, FLAGS.save_dir)
 
     for key, csv_logger in logger.csv_loggers.items():
         csv_logger.close()
@@ -411,12 +424,14 @@ def main(_):
 
     # cleanup
     if FLAGS.auto_cleanup:
-        all_files = os.listdir(FLAGS.save_dir)
-        for relative_path in all_files:
-            full_path = os.path.join(FLAGS.save_dir, relative_path)
-            if os.path.isfile(full_path) and relative_path.startswith("params"):
-                print(f"removing {full_path}")
-                os.remove(full_path)
+        final_step = FLAGS.offline_steps + FLAGS.online_steps
+        progress_path = os.path.join(FLAGS.save_dir, 'progress.tk')
+        if FLAGS.online_steps > 0 and os.path.isfile(progress_path):
+            os.remove(progress_path)
+        for path in glob.glob(os.path.join(glob.escape(FLAGS.save_dir), 'params_*.pkl')):
+            step = os.path.basename(path)[len('params_'):-len('.pkl')]
+            if step.isdecimal() and int(step) < final_step and os.path.isfile(path):
+                os.remove(path)
 
     wandb.finish()
 

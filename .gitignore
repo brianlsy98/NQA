@@ -11,3 +11,5 @@ exp/
 wandb/
 etc/
 .git/
+/assets/videos/
+/assets/previews/

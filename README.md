@@ -1,31 +1,18 @@
 <div align="center" style="color-scheme: light dark; padding: 28px 20px; margin: 32px 0 24px;">
-  <h1 style="color: light-dark(#404230, #d9d0c7); margin: 0 0 8px;">Noise-conditioned Q-Adjoint Anchoring</h1>
-  <p style="color: light-dark(#5e6049, #aca795); margin: 0 0 18px;"><strong style="color: light-dark(#404230, #d9d0c7);">Keywords:</strong> Offline-to-Online RL, Generative Policies, Distributional RL.</p>
-  <p style="color: light-dark(#5e6049, #aca795); margin: 0 0 18px;"><strong style="color: light-dark(#404230, #d9d0c7);">Preliminaries:</strong> <a href="https://arxiv.org/abs/2601.14234">Q-Adjoint Matching</a>, <a href="https://arxiv.org/abs/2605.01663">Flow Anchoring</a>, <a href="https://arxiv.org/abs/2512.10926">Decoupled Q-Chunking</a>, <a href="https://arxiv.org/abs/2605.01663">Noise-conditioned Q-Learning</a></p>
-  <p aria-label="NQA color palette">
-    <img alt="#d9d0c7" src="https://img.shields.io/badge/%20-d9d0c7?style=flat-square" width="52" height="8">
-    <img alt="#aca795" src="https://img.shields.io/badge/%20-aca795?style=flat-square" width="52" height="8">
-    <img alt="#7c7e62" src="https://img.shields.io/badge/%20-7c7e62?style=flat-square" width="52" height="8">
-    <img alt="#5e6049" src="https://img.shields.io/badge/%20-5e6049?style=flat-square" width="52" height="8">
-    <img alt="#404230" src="https://img.shields.io/badge/%20-404230?style=flat-square" width="52" height="8">
-  </p>
+  <h1 style="color: light-dark(#404230, #d9d0c7); margin: 0;">Noise-conditioned Q-Adjoint Anchoring</h1>
+  <h3 style="margin: 12px 0;"><a href="https://arxiv.org/abs/2612.35966">Paper</a> · <a href="https://brianlsy98.github.io/posts/nqa/">Website</a></h3>
+  <img alt="NQA overview" src="./assets/NQA-Overview.svg" width="100%">
 </div>
 
 <h2 style="color-scheme: light dark; color: light-dark(#404230, #d9d0c7); border-bottom: 2px solid light-dark(#aca795, #7c7e62); padding-bottom: 0.3em;">Overview</h2>
 
-<p align="center">
-  <img alt="NQA overview" src="./assets/NQA-Overview.svg" width="100%">
-</p>
-
 Noise-conditioned Q-Adjoint Anchoring (NQA) is an inference- *and* training-efficient off-policy reinforcement learning (RL) algorithm evaluated on offline-to-online RL tasks. NQA is both highly efficient and expressive, building upon the theory of adjoint matching (left in the above figure) and distributional RL (right in the above figure).
 
-NQA greatly outperforms prior offline-to-online RL approaches (left in the below figure). Particularly, it solves `humanoidmaze-giant-navigate-100M-singletask` cases in OGBench with a critic action input horizon of 15 (right in the below figure).
+The left panel compares NQA with other offline-to-online RL methods. The right panel shows results for HumanoidMaze Giant with a critic horizon of 15. See [Configure 100M datasets](#configure-100m-datasets) for the corresponding command.
 
 <p align="center">
   <img alt="NQA performance results" src="./assets/NQA-Performance.svg" width="100%">
 </p>
-
-Start with the setup below, then use the reproduction commands to run a single task or a benchmark suite.
 
 <h2 style="color-scheme: light dark; color: light-dark(#404230, #d9d0c7); border-bottom: 2px solid light-dark(#aca795, #7c7e62); padding-bottom: 0.3em;">Setup</h2>
 
@@ -34,6 +21,14 @@ Run all commands from the repository root. The project uses Python 3.11 and [`uv
 ```bash
 uv sync --locked
 source .venv/bin/activate
+```
+
+The OGBench experiments use the default installation. For legacy D4RL environments, run `uv sync --locked --extra d4rl` and use `uv run --extra d4rl` when running through uv.
+
+To check the installation without downloading datasets or signing in to W&B, run
+
+```bash
+JAX_PLATFORMS=cpu python -m unittest discover -s tests -v
 ```
 
 For headless MuJoCo rendering:
@@ -75,6 +70,10 @@ python main.py \
 
 By default, training runs for 1,000,000 offline steps followed by 500,000 online steps, with evaluation every 50,000 steps over 50 episodes. Override these with `--offline_steps`, `--online_steps`, `--eval_interval`, and `--eval_episodes`.
 
+For a short check, append `--offline_steps=2 --online_steps=7 --start_training=5 --eval_episodes=1 --dataset_proportion=0.01` to the command above. The first run downloads the dataset. The fraction applies after loading. Use a separate `--run_group` for a fresh run with the same settings.
+
+The run seed initializes Python, NumPy, JAX, the training environment, and its action space. The evaluation environment and its action space use the next seed. GPU computations can still produce small numerical differences between runs.
+
 ### Run benchmark suites and baselines
 
 Environment-specific configurations are in [`bash_scripts/ogbench_run/`](bash_scripts/ogbench_run/). Each environment directory contains `nqa.sh` and `baseline.sh` launchers. For example:
@@ -109,27 +108,27 @@ export OGBENCH_DIR=/path/to/ogbench
 bash bash_scripts/ogbench_run/puzzle-4x6-100M/nqa.sh
 ```
 
-For a direct `main.py` invocation, pass the dataset directory with `--ogbench_dataset_dir=/path/to/dataset`.
+For a direct `main.py` invocation, pass the dataset directory with `--ogbench_dataset_dir=/path/to/dataset`. Each training shard needs its matching `-val.npz` file. With `--dataset_proportion=0.5`, the loader uses the first half of the training rows in every shard.
 
-### Run ablations and observation studies
-
-| Scripts | Experiment |
-| --- | --- |
-| [`bash_scripts/ablation/sensitivity/`](bash_scripts/ablation/sensitivity/) | Inverse-temperature and trust-region bound sweeps. |
-| [`bash_scripts/ablation/actionh/`](bash_scripts/ablation/actionh/) | Policy execution horizon ablations. |
-| [`bash_scripts/ablation/horizon/`](bash_scripts/ablation/horizon/) | Critic chunk horizon ablations. |
-| [`bash_scripts/ablation/kappa/`](bash_scripts/ablation/kappa/) | Expectile sweeps. |
-| [`bash_scripts/ablation/qaa_nqc/`](bash_scripts/ablation/qaa_nqc/) | Q-Adjoint Anchoring and Noise-conditioned Q-Chunking ablations. |
-| [`bash_scripts/observation/`](bash_scripts/observation/) | Testing the importance of adjoints and distributional RL. |
-| [`bash_scripts/param_tuning/`](bash_scripts/param_tuning/) | Baseline hyperparameter tuning. |
-
-For example:
+The HumanoidMaze Giant launcher defaults to a critic horizon of 5 and eight seeds for the main benchmark. For the four-seed, horizon-15 setting in [Table 2 of the paper](https://arxiv.org/pdf/2612.35966), run
 
 ```bash
-bash bash_scripts/ablation/sensitivity/antmaze-giant.sh
+HORIZON_LENGTH=15 bash bash_scripts/ogbench_run/humanoidmaze-giant-100M/nqa.sh 0 1 2 3
 ```
 
-Run configurations, CSV metrics, and checkpoints are stored under `exp/nqa/<run_group>/<env_name>/seed_<seed>/<experiment_id>/` by default. Evaluation success rates are recorded in `eval.csv`.
+### Checkpoints and evaluation
+
+Runs write `flags.json`, `eval.csv`, and the final `params_<step>.pkl` to `exp/nqa/<run_group>/<env_name>/seed_<seed>/<experiment_id>/` by default. The standard run produces `params_1500000.pkl`.
+
+- `--save_interval` controls offline checkpoint frequency. Set `--online_save_interval=50000` to also save every 50,000 online steps.
+- `--auto_cleanup=False` keeps intermediate checkpoints after training. The final checkpoint is always retained.
+- Rerunning an interrupted experiment resumes from its latest recorded offline checkpoint. The online replay buffer and random streams are not restored. Online training starts over. A completed run is skipped.
+
+Use a trusted checkpoint and install FFmpeg to render a rollout. Replace `RUN_DIR` with the directory containing `flags.json` and the checkpoint.
+
+```bash
+MUJOCO_GL=egl python -m utils.render_video --run_dir=RUN_DIR --episodes=1 --nosuccesses_only
+```
 
 <h2 style="color-scheme: light dark; color: light-dark(#404230, #d9d0c7); border-bottom: 2px solid light-dark(#aca795, #7c7e62); padding-bottom: 0.3em;">Repository Layout</h2>
 
@@ -137,11 +136,23 @@ Run configurations, CSV metrics, and checkpoints are stored under `exp/nqa/<run_
 | --- | --- |
 | [`main.py`](main.py) | Offline-to-online training entrypoint. |
 | [`agents/nqa.py`](agents/nqa.py) | NQA agent implementation and default configuration. |
-| [`agents/`](agents/) | Baseline agents and ablation implementations. |
+| [`agents/`](agents/) | NQA and baseline agents. |
 | [`envs/`](envs/) | OGBench environment and dataset utilities. |
 | [`utils/`](utils/) | Dataset, network, evaluation, and logging utilities. |
-| [`bash_scripts/`](bash_scripts/) | Benchmark, ablation, tuning, and visualization launchers. |
+| [`bash_scripts/`](bash_scripts/) | Benchmark and baseline launchers. |
 | [`assets/`](assets/) | Overview figure and result plots. |
+
+## Citation
+
+```bibtex
+@article{lee2026nqa,
+  title   = {Noise-conditioned {Q}-Adjoint Anchoring},
+  author  = {Lee, Sungyoung and Lee, Dongsu and Kim, Dongjun and Pingali, Keshav K.},
+  journal = {arXiv preprint arXiv:2612.35966},
+  year    = {2026},
+  url     = {https://arxiv.org/abs/2612.35966}
+}
+```
 
 <h2 style="color-scheme: light dark; color: light-dark(#404230, #d9d0c7); border-bottom: 2px solid light-dark(#aca795, #7c7e62); padding-bottom: 0.3em;">Acknowledgments</h2>
 
