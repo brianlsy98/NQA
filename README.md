@@ -8,12 +8,6 @@
 
 Noise-conditioned Q-Adjoint Anchoring (NQA) is an inference- *and* training-efficient off-policy reinforcement learning (RL) algorithm evaluated on offline-to-online RL tasks. NQA is both highly efficient and expressive, building upon the theory of adjoint matching (left in the above figure) and distributional RL (right in the above figure).
 
-The left panel compares NQA with other offline-to-online RL methods. The right panel shows results for HumanoidMaze Giant with a critic horizon of 15. See [Configure 100M datasets](#configure-100m-datasets) for the corresponding command.
-
-<p align="center">
-  <img alt="NQA performance results" src="./assets/NQA-Performance.svg" width="100%">
-</p>
-
 <h2 style="color-scheme: light dark; color: light-dark(#404230, #d9d0c7); border-bottom: 2px solid light-dark(#aca795, #7c7e62); padding-bottom: 0.3em;">Setup</h2>
 
 Run all commands from the repository root. The project uses Python 3.11 and [`uv`](https://docs.astral.sh/uv/) for environment management. Dependencies are defined in [`pyproject.toml`](pyproject.toml) and pinned in [`uv.lock`](uv.lock); the default environment includes `jax[cuda12]` for NVIDIA GPUs.
